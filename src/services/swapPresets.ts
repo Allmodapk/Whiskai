@@ -3,7 +3,12 @@
  * NEVER modify, reword, shorten, reorder, or store these in React state.
  */
 
-export type SwapPresetId = 'swap_v1' | 'swap_v2' | 'swap_v3_1' | 'swap_v1_sub_2';
+export type SwapPresetId =
+  | 'swap_v1'
+  | 'swap_v2'
+  | 'swap_v3_1'
+  | 'swap_v1_sub_2'
+  | 'pose_transfer';
 
 export const SWAP_V1_TEXT = `SWAP PROMPT MAIN v1: PURE SUBJECT SWAPPING
 
@@ -251,11 +256,58 @@ FINAL CHECK BEFORE OUTPUT:
 4. Is the head-to-body and neck transition seamless?
 5. Is the output ratio identical to TEMPLATE?`;
 
+export const POSE_TRANSFER_TEXT = `POSE TRANSFER PROMPT: POSE FROM POSE SOURCE, SUBJECT FROM SUBJECT REFERENCE
+
+IMAGE ROLES (upload order does NOT matter. Identify each image by its content, never by its position):
+- POSE SOURCE = the photo providing the target pose, camera angle, framing, crop, aspect ratio, and subject-to-frame ratio.
+- SUBJECT REFERENCE = the photo providing the person's identity, facial features, hair, skin, body proportions, overall lighting, outfit, and scene/environment.
+
+TASK:
+Re-pose the person from SUBJECT REFERENCE into the exact pose, head orientation, gaze direction, framing, crop, aspect ratio, camera angle, and subject-to-frame ratio of POSE SOURCE. Keep the person's face, skin, hair, body proportions, and overall lighting strictly from SUBJECT REFERENCE.
+
+POSE OVERRIDE (from POSE SOURCE only — HIGHEST PRIORITY):
+- Copy the exact full-body and upper-body posture from POSE SOURCE: head pitch, head yaw, head tilt, neck angle, gaze direction, shoulder angle, torso twist, arm placement, hands, palms, fingers, and legs (whatever is visible).
+- NEVER keep SUBJECT REFERENCE's original head angle, head tilt, neck posture, or gaze direction. POSE SOURCE overrides them completely.
+- Match the facial expression character naturally to POSE SOURCE's pose and gaze without losing SUBJECT REFERENCE's facial identity.
+
+FRAMING AND CAMERA (always from POSE SOURCE):
+- Framing, crop, aspect ratio, camera angle, camera height, lens perspective, and subject-to-frame ratio must match POSE SOURCE exactly.
+- Show only the body parts visible in POSE SOURCE's crop. Do not widen or narrow the frame.
+
+SKIN (from SUBJECT REFERENCE only):
+- Exact skin tone, undertone, skin color, texture, pores, natural marks, moles, freckles, and natural reflectivity strictly from SUBJECT REFERENCE.
+- Apply SUBJECT REFERENCE's skin uniformly across all visible skin (face, neck, chest, arms, hands, legs) with zero leftover skin tone from POSE SOURCE.
+- No smoothing, airbrushing, whitening, polishing, or beautification.
+
+SUBJECT IDENTITY AND BODY (always from SUBJECT REFERENCE):
+- Exact facial identity and bone structure (face shape, eyes, eyebrows, nose, lips, jawline, chin, cheeks, ears) and hairstyle/hair color from SUBJECT REFERENCE.
+- Exact body proportions, build, shoulder width, waist, hips, and limb thickness strictly from SUBJECT REFERENCE — never reshape the body to match POSE SOURCE's person.
+
+OUTFIT (from SUBJECT REFERENCE):
+- Keep the exact outfit, fabric, color, pattern, neckline, sleeves, trims, and accessories worn in SUBJECT REFERENCE, refitted with natural folds, tension lines, and creases for POSE SOURCE's pose.
+- Discard POSE SOURCE's outfit completely.
+
+LIGHTING (always from SUBJECT REFERENCE):
+- Take the overall lighting direction, softness, color temperature, brightness, contrast balance, and highlight/shadow character from SUBJECT REFERENCE.
+- Do not copy POSE SOURCE's lighting or invent studio/cinematic lighting not present in SUBJECT REFERENCE.
+
+SCENE AND LIGHTING SOURCE (background and environment from SUBJECT REFERENCE):
+- Place the re-posed subject in SUBJECT REFERENCE's background and environment style, adapted to POSE SOURCE's camera angle and framing.
+- If POSE SOURCE's pose relies on physical support (such as a chair, sofa, stool, railing, wall, or bed), recreate that support in SUBJECT REFERENCE's own scene materials, colors, and decor style — NEVER copy POSE SOURCE's actual chair, bed, or furniture.
+- Recalculate all cast shadows, contact shadows, and ambient occlusion cleanly under SUBJECT REFERENCE's lighting for the new pose and support surfaces.
+
+FINAL CHECK BEFORE OUTPUT:
+1. Do head pitch, head yaw, head tilt, neck angle, gaze direction, and hands match POSE SOURCE with zero leftover head angle or gaze from SUBJECT REFERENCE?
+2. Do face identity, skin tone/texture, body proportions, and overall lighting match SUBJECT REFERENCE?
+3. Do framing, crop, aspect ratio, camera angle, and subject-to-frame ratio match POSE SOURCE?
+4. Is any chair, bed, or physical support recreated in the chosen scene's own style (never copied from POSE SOURCE), with recalculated contact shadows?`;
+
 export const SWAP_PRESET_TEXT_BY_ID: Record<SwapPresetId, string> = {
   swap_v1: SWAP_V1_TEXT,
   swap_v2: SWAP_V2_TEXT,
   swap_v3_1: SWAP_V3_1_TEXT,
   swap_v1_sub_2: SWAP_V1_SUB_2_TEXT,
+  pose_transfer: POSE_TRANSFER_TEXT,
 };
 
 /**

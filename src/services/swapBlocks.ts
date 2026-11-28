@@ -4,6 +4,7 @@ import {
   SWAP_V2_TEXT,
   SWAP_V3_1_TEXT,
   SWAP_V1_SUB_2_TEXT,
+  POSE_TRANSFER_TEXT,
 } from './swapPresets';
 
 export type BodySource = 'template' | 'mannequin';
@@ -31,9 +32,22 @@ export interface SwapTextAnchors {
   mannequinBuildText: string;
 }
 
+export type PoseTransferSource = 'pose_source' | 'subject_reference';
+
+export interface PoseTransferSwitches {
+  outfit: PoseTransferSource;
+  background: PoseTransferSource;
+}
+
+export const DEFAULT_POSE_TRANSFER_SWITCHES: PoseTransferSwitches = {
+  outfit: 'subject_reference',
+  background: 'subject_reference',
+};
+
 export interface SwapAssemblyOptions {
   /** If set to a locked preset ID and switches/anchors are unmodified, returns verbatim preset text */
   lockedPresetId?: SwapPresetId | null;
+  poseTransferSwitches?: PoseTransferSwitches;
   savedOutfitText?: string;
   typedOutfitText?: string;
   typedBottomWearLine?: string;
@@ -84,6 +98,14 @@ export const PRESET_SWITCHES: Record<SwapPresetId, SwapMatrixSwitches> = {
     expression: 'template',
     background: 'template',
     lighting: 'template',
+    ornaments: 'face',
+  },
+  pose_transfer: {
+    body: 'template',
+    outfit: 'face',
+    expression: 'template',
+    background: 'face_style',
+    lighting: 'face',
     ornaments: 'face',
   },
 };
@@ -781,6 +803,98 @@ function buildFinalCheckBlock(
 }
 
 /**
+ * Deterministic assembler for the Pose Transfer preset.
+ * Always locks skin, face features, body proportions, and overall lighting to SUBJECT REFERENCE,
+ * and always locks framing, crop, aspect ratio, camera angle, and subject-to-frame ratio to POSE SOURCE.
+ * Outfit and background/environment follow the user's Pose Transfer source switches.
+ */
+export function assemblePoseTransferPrompt(
+  poseSwitches: PoseTransferSwitches = DEFAULT_POSE_TRANSFER_SWITCHES
+): string {
+  const outfitFromPose = poseSwitches.outfit === 'pose_source';
+  const bgFromPose = poseSwitches.background === 'pose_source';
+
+  if (!outfitFromPose && !bgFromPose) {
+    return POSE_TRANSFER_TEXT;
+  }
+
+  const poseRoleExtras: string[] = [];
+  if (outfitFromPose) poseRoleExtras.push('outfit');
+  if (bgFromPose) poseRoleExtras.push('background and environment');
+
+  const subjectRoleExtras: string[] = [];
+  if (!outfitFromPose) subjectRoleExtras.push('outfit');
+  if (!bgFromPose) subjectRoleExtras.push('scene/environment');
+
+  const poseRoleLine =
+    `- POSE SOURCE = the photo providing the target pose, camera angle, framing, crop, aspect ratio, subject-to-frame ratio` +
+    (poseRoleExtras.length > 0 ? `, and ${poseRoleExtras.join(' and ')}.` : '.');
+
+  const subjectRoleLine =
+    `- SUBJECT REFERENCE = the photo providing the person's identity, facial features, hair, skin, body proportions, overall lighting` +
+    (subjectRoleExtras.length > 0 ? `, and ${subjectRoleExtras.join(' and ')}.` : '.');
+
+  const outfitBlock = outfitFromPose
+    ? `OUTFIT (from POSE SOURCE):
+- Keep the exact outfit design, fabric, color, pattern, neckline, sleeves, trims, and details worn in POSE SOURCE, refitted naturally onto SUBJECT REFERENCE's body proportions and lit by SUBJECT REFERENCE's lighting.
+- Discard SUBJECT REFERENCE's original outfit.`
+    : `OUTFIT (from SUBJECT REFERENCE):
+- Keep the exact outfit, fabric, color, pattern, neckline, sleeves, trims, and accessories worn in SUBJECT REFERENCE, refitted with natural folds, tension lines, and creases for POSE SOURCE's pose.
+- Discard POSE SOURCE's outfit completely.`;
+
+  const sceneBlock = bgFromPose
+    ? `SCENE AND LIGHTING SOURCE (background and environment from POSE SOURCE, lit by SUBJECT REFERENCE):
+- Keep POSE SOURCE's background, environment, and layout under POSE SOURCE's camera angle and framing, relit cleanly to harmonize with SUBJECT REFERENCE's overall lighting direction, softness, and color temperature.
+- Any physical support required by the pose (such as a chair, sofa, stool, railing, wall, or bed) stays integrated naturally into the scene's own style with zero pasted edges.
+- Recalculate all cast shadows, contact shadows, and ambient occlusion cleanly under SUBJECT REFERENCE's lighting for SUBJECT REFERENCE's body and the pose.`
+    : `SCENE AND LIGHTING SOURCE (background and environment from SUBJECT REFERENCE):
+- Place the re-posed subject in SUBJECT REFERENCE's background and environment style, adapted to POSE SOURCE's camera angle and framing.
+- If POSE SOURCE's pose relies on physical support (such as a chair, sofa, stool, railing, wall, or bed), recreate that support in SUBJECT REFERENCE's own scene materials, colors, and decor style — NEVER copy POSE SOURCE's actual chair, bed, or furniture.
+- Recalculate all cast shadows, contact shadows, and ambient occlusion cleanly under SUBJECT REFERENCE's lighting for the new pose and support surfaces.`;
+
+  return `POSE TRANSFER PROMPT: POSE FROM POSE SOURCE, SUBJECT FROM SUBJECT REFERENCE
+
+IMAGE ROLES (upload order does NOT matter. Identify each image by its content, never by its position):
+${poseRoleLine}
+${subjectRoleLine}
+
+TASK:
+Re-pose the person from SUBJECT REFERENCE into the exact pose, head orientation, gaze direction, framing, crop, aspect ratio, camera angle, and subject-to-frame ratio of POSE SOURCE. Keep the person's face, skin, hair, body proportions, and overall lighting strictly from SUBJECT REFERENCE.
+
+POSE OVERRIDE (from POSE SOURCE only — HIGHEST PRIORITY):
+- Copy the exact full-body and upper-body posture from POSE SOURCE: head pitch, head yaw, head tilt, neck angle, gaze direction, shoulder angle, torso twist, arm placement, hands, palms, fingers, and legs (whatever is visible).
+- NEVER keep SUBJECT REFERENCE's original head angle, head tilt, neck posture, or gaze direction. POSE SOURCE overrides them completely.
+- Match the facial expression character naturally to POSE SOURCE's pose and gaze without losing SUBJECT REFERENCE's facial identity.
+
+FRAMING AND CAMERA (always from POSE SOURCE):
+- Framing, crop, aspect ratio, camera angle, camera height, lens perspective, and subject-to-frame ratio must match POSE SOURCE exactly.
+- Show only the body parts visible in POSE SOURCE's crop. Do not widen or narrow the frame.
+
+SKIN (from SUBJECT REFERENCE only):
+- Exact skin tone, undertone, skin color, texture, pores, natural marks, moles, freckles, and natural reflectivity strictly from SUBJECT REFERENCE.
+- Apply SUBJECT REFERENCE's skin uniformly across all visible skin (face, neck, chest, arms, hands, legs) with zero leftover skin tone from POSE SOURCE.
+- No smoothing, airbrushing, whitening, polishing, or beautification.
+
+SUBJECT IDENTITY AND BODY (always from SUBJECT REFERENCE):
+- Exact facial identity and bone structure (face shape, eyes, eyebrows, nose, lips, jawline, chin, cheeks, ears) and hairstyle/hair color from SUBJECT REFERENCE.
+- Exact body proportions, build, shoulder width, waist, hips, and limb thickness strictly from SUBJECT REFERENCE — never reshape the body to match POSE SOURCE's person.
+
+${outfitBlock}
+
+LIGHTING (always from SUBJECT REFERENCE):
+- Take the overall lighting direction, softness, color temperature, brightness, contrast balance, and highlight/shadow character from SUBJECT REFERENCE.
+- Do not copy POSE SOURCE's lighting or invent studio/cinematic lighting not present in SUBJECT REFERENCE.
+
+${sceneBlock}
+
+FINAL CHECK BEFORE OUTPUT:
+1. Do head pitch, head yaw, head tilt, neck angle, gaze direction, and hands match POSE SOURCE with zero leftover head angle or gaze from SUBJECT REFERENCE?
+2. Do face identity, skin tone/texture, body proportions, and overall lighting match SUBJECT REFERENCE?
+3. Do framing, crop, aspect ratio, camera angle, and subject-to-frame ratio match POSE SOURCE?
+4. Is any chair, bed, or physical support styled cleanly for the chosen scene (never copied from POSE SOURCE into a SUBJECT REFERENCE scene), with recalculated contact shadows?`;
+}
+
+/**
  * Deterministic prompt builder for Swap Studio.
  * - Never makes an AI call.
  * - Same switches + options always produce byte-identical text.
@@ -791,6 +905,12 @@ export function assembleSwapPrompt(
   switches: SwapMatrixSwitches,
   options: SwapAssemblyOptions = {}
 ): string {
+  if (options.lockedPresetId === 'pose_transfer') {
+    return assemblePoseTransferPrompt(
+      options.poseTransferSwitches ?? DEFAULT_POSE_TRANSFER_SWITCHES
+    );
+  }
+
   const anchorsActive = hasActiveAnchors(options);
 
   // If lockedPresetId is explicitly requested and no anchors are active, return verbatim constant directly

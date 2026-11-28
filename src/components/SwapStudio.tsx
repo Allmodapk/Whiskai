@@ -29,6 +29,9 @@ import {
   BackgroundSource,
   LightingSource,
   OrnamentsSource,
+  PoseTransferSource,
+  PoseTransferSwitches,
+  DEFAULT_POSE_TRANSFER_SWITCHES,
   getImagesNeeded,
   assembleSwapPrompt,
   matchPresetBySwitches,
@@ -57,6 +60,8 @@ import {
   hasBlockingSwapConflict,
   SwapConflictItem,
 } from '../services/swapConflicts';
+import { buildSwapResultChecklist } from '../services/lockRecipes';
+import { ResultChecklist } from './ResultChecklist';
 import { StorageService } from '../services/storage';
 import { postApiJson } from '../services/apiClient';
 import { normalizeScanResult } from '../services/scanNormalizer';
@@ -180,6 +185,9 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
   const [recipes, setRecipes] = useState<SwapRecipe[]>(() => getAllSwapRecipes());
   const [activeRecipeId, setActiveRecipeId] = useState<string>(initialWorkspace.activeRecipeId);
   const [switches, setSwitches] = useState<SwapMatrixSwitches>(initialWorkspace.switches);
+  const [poseTransferSwitches, setPoseTransferSwitches] = useState<PoseTransferSwitches>(
+    initialWorkspace.poseTransferSwitches || DEFAULT_POSE_TRANSFER_SWITCHES
+  );
 
   // Saved / Typed selectors for Outfit & Background
   const savedOutfits = useMemo(() => StorageService.getOutfits(), []);
@@ -256,6 +264,7 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
     () => recipes.find((r) => r.id === activeRecipeId) || LOCKED_SWAP_PRESETS[0],
     [recipes, activeRecipeId]
   );
+  const isPoseTransfer = activeRecipe.presetId === 'pose_transfer';
 
   // Persist workspace settings on every change (never storing images)
   useEffect(() => {
@@ -275,6 +284,7 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
       faceHasClearExpression,
       anchors,
       templateScanSummary,
+      poseTransferSwitches,
     });
   }, [
     activeRecipeId,
@@ -291,6 +301,7 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
     faceHasClearExpression,
     anchors,
     templateScanSummary,
+    poseTransferSwitches,
   ]);
 
   // Resolve selected Saved Outfit and Saved Background descriptions
@@ -309,6 +320,7 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
   const finalPrompt = useMemo(() => {
     return assembleSwapPrompt(switches, {
       lockedPresetId: activeRecipe.isLockedPreset ? activeRecipe.presetId : null,
+      poseTransferSwitches,
       savedOutfitText: selectedSavedOutfitText,
       typedOutfitText,
       typedBottomWearLine,
@@ -321,6 +333,7 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
   }, [
     switches,
     activeRecipe,
+    poseTransferSwitches,
     selectedSavedOutfitText,
     typedOutfitText,
     typedBottomWearLine,
@@ -333,8 +346,23 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
 
   // Compute needed images in order
   const imagesNeeded = useMemo(
-    () => getImagesNeeded(switches, peopleCount, secondPersonSwapped),
-    [switches, peopleCount, secondPersonSwapped]
+    () =>
+      isPoseTransfer
+        ? (['Template', 'Face'] as const)
+        : getImagesNeeded(switches, peopleCount, secondPersonSwapped),
+    [isPoseTransfer, switches, peopleCount, secondPersonSwapped]
+  );
+
+  // Build local post-generation checklist
+  const swapChecklistItems = useMemo(
+    () =>
+      buildSwapResultChecklist({
+        isPoseTransfer,
+        switches,
+        poseTransferOutfitSource: poseTransferSwitches.outfit,
+        poseTransferBgSource: poseTransferSwitches.background,
+      }),
+    [isPoseTransfer, switches, poseTransferSwitches]
   );
 
   // Run instant local conflict checker
@@ -841,7 +869,7 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
               <span className="text-xs font-mono text-cyan-300">Deterministic Builder</span>
             </div>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Choose one of the 4 locked presets (verbatim prompt output) or duplicate a recipe to customize the Source Matrix switches.
+              Choose one of the 5 locked presets (verbatim prompt output) or duplicate a recipe to customize the Source Matrix switches.
             </p>
           </div>
 
@@ -858,7 +886,7 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
         </div>
 
         {/* Recipe Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5">
           {recipes.map((recipe) => {
             const isSelected = recipe.id === activeRecipe.id;
             const tally = getRecipeRunTally(runLogs, recipe.id);
@@ -898,10 +926,17 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between pt-1.5 border-t border-white/[0.06] text-[10px] font-mono text-zinc-400">
-                  <span>
-                    Body: <strong className="text-zinc-200">{recipe.switches.body}</strong> · Outfit:{' '}
-                    <strong className="text-zinc-200">{recipe.switches.outfit}</strong>
-                  </span>
+                  {recipe.presetId === 'pose_transfer' ? (
+                    <span>
+                      <strong className="text-cyan-300">POSE SOURCE</strong> +{' '}
+                      <strong className="text-violet-300">SUBJECT REF</strong>
+                    </span>
+                  ) : (
+                    <span>
+                      Body: <strong className="text-zinc-200">{recipe.switches.body}</strong> · Outfit:{' '}
+                      <strong className="text-zinc-200">{recipe.switches.outfit}</strong>
+                    </span>
+                  )}
                   {totalRuns > 0 && (
                     <span className="text-emerald-300">
                       ✓ {tally.Worked}/{totalRuns}
@@ -1029,19 +1064,37 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
           </div>
         </div>
 
+        {/* Pose Transfer role alias banner */}
+        {isPoseTransfer && (
+          <div className="p-3 rounded-xl bg-violet-500/10 border border-violet-400/35 text-xs text-violet-100 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-bold text-white">Pose Transfer image roles:</span>
+            <span className="font-mono text-[11px]">
+              <strong className="text-cyan-300">POSE SOURCE</strong> = Template slot (Slot 1)
+            </span>
+            <span className="text-zinc-500" aria-hidden="true">·</span>
+            <span className="font-mono text-[11px]">
+              <strong className="text-violet-300">SUBJECT REFERENCE</strong> = Face slot (Slot 2)
+            </span>
+          </div>
+        )}
+
         {/* 4 Image Slot Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           {/* SLOT 1: TEMPLATE (REQUIRED) */}
           <div className="p-3.5 rounded-xl studio-card flex flex-col justify-between gap-3">
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-display text-xs font-bold text-white">1. Template</span>
+                <span className="font-display text-xs font-bold text-white">
+                  {isPoseTransfer ? '1. Template (POSE SOURCE)' : '1. Template'}
+                </span>
                 <span className="text-[11px] font-mono font-medium text-amber-300">
                   Required
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
-                Master scene with person(s) in a pose. Controls pose, camera, framing & layout.
+                {isPoseTransfer
+                  ? 'Provides pose, head pitch/yaw/tilt, gaze, hands, framing, crop, aspect ratio & camera angle.'
+                  : 'Master scene with person(s) in a pose. Controls pose, camera, framing & layout.'}
               </p>
 
               {templateImage ? (
@@ -1103,13 +1156,17 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
           <div className="p-3.5 rounded-xl studio-card flex flex-col justify-between gap-3">
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-display text-xs font-bold text-white">2. Face</span>
+                <span className="font-display text-xs font-bold text-white">
+                  {isPoseTransfer ? '2. Face (SUBJECT REFERENCE)' : '2. Face'}
+                </span>
                 <span className="text-[11px] font-mono font-medium text-amber-300">
                   Required
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
-                Close-up or half-body front-facing portrait of a woman. Identity reference for Subject 1.
+                {isPoseTransfer
+                  ? 'Provides facial identity, skin tone & texture, body proportions, and overall lighting.'
+                  : 'Close-up or half-body front-facing portrait of a woman. Identity reference for Subject 1.'}
               </p>
 
               {faceImage ? (
@@ -1395,21 +1452,119 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
           <div>
             <h3 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-2">
               <Layers className="w-4 h-4 text-cyan-300" />
-              <span>Source Matrix (Every Row Defaults to Template)</span>
+              <span>
+                {isPoseTransfer
+                  ? 'Pose Transfer Source Controls'
+                  : 'Source Matrix (Every Row Defaults to Template)'}
+              </span>
             </h3>
             <p className="text-xs text-zinc-400">
-              {activeRecipe.isLockedPreset
+              {isPoseTransfer
+                ? 'Choose whether Outfit and Background/Environment come from POSE SOURCE (Template) or SUBJECT REFERENCE (Face). All core identity, skin, lighting, pose, and framing locks stay enforced.'
+                : activeRecipe.isLockedPreset
                 ? `Viewing locked preset "${activeRecipe.name}". Clicking any switch will automatically create an editable copy.`
                 : `Editing custom recipe "${activeRecipe.name}".`}
             </p>
           </div>
-          {matchedPresetId && (
+          {matchedPresetId && !isPoseTransfer && (
             <span className="text-xs font-mono text-emerald-300 shrink-0">
               Matches preset: {matchedPresetId.toUpperCase()}
             </span>
           )}
         </div>
 
+        {isPoseTransfer ? (
+          <div className="space-y-3">
+            {/* POSE TRANSFER OUTFIT SWITCH */}
+            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.07] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="font-display text-xs sm:text-sm font-bold text-white">1. Outfit source</div>
+                <div className="text-[11px] text-zinc-400">
+                  Keep clothing from SUBJECT REFERENCE (Face) or copy outfit from POSE SOURCE (Template)
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'subject_reference', label: 'Subject Reference (Face)' },
+                    { id: 'pose_source', label: 'Pose Source (Template)' },
+                  ] as Array<{ id: PoseTransferSource; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      setPoseTransferSwitches((prev) => ({ ...prev, outfit: opt.id }))
+                    }
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      poseTransferSwitches.outfit === opt.id
+                        ? 'bg-cyan-400 text-slate-950 font-bold'
+                        : 'bg-white/[0.06] text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* POSE TRANSFER BACKGROUND / ENVIRONMENT SWITCH */}
+            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.07] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="font-display text-xs sm:text-sm font-bold text-white">
+                  2. Background &amp; environment source
+                </div>
+                <div className="text-[11px] text-zinc-400">
+                  Recreates any chair, bed, or support in the chosen scene&apos;s own style and recalculates shadows
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'subject_reference', label: 'Subject Reference (Face)' },
+                    { id: 'pose_source', label: 'Pose Source (Template)' },
+                  ] as Array<{ id: PoseTransferSource; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      setPoseTransferSwitches((prev) => ({ ...prev, background: opt.id }))
+                    }
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      poseTransferSwitches.background === opt.id
+                        ? 'bg-cyan-400 text-slate-950 font-bold'
+                        : 'bg-white/[0.06] text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* POSE TRANSFER LOCKED INVARIANT SUMMARY */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] text-zinc-300">
+              <div className="p-3 rounded-xl bg-violet-500/8 border border-violet-400/25 space-y-1">
+                <div className="font-semibold text-violet-200">
+                  Always locked to SUBJECT REFERENCE (Face)
+                </div>
+                <p className="text-zinc-400 leading-relaxed">
+                  Face features &amp; identity, uniform skin tone &amp; natural grain (no waxing or brightening), body proportions, and overall scene lighting.
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-cyan-400/8 border border-cyan-400/25 space-y-1">
+                <div className="font-semibold text-cyan-200">
+                  Always locked to POSE SOURCE (Template)
+                </div>
+                <p className="text-zinc-400 leading-relaxed">
+                  Full body pose, head pitch/yaw/tilt, neck angle, gaze direction, hands, framing, crop, aspect ratio, camera angle, and subject-to-frame ratio.
+                </p>
+              </div>
+            </div>
+          </div>
+        ) : (
+        <>
         {/* 6 Matrix Switch Rows */}
         <div className="space-y-3">
           {/* ROW 1: BODY */}
@@ -1802,6 +1957,8 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
             </div>
           </div>
         </div>
+        </>
+        )}
       </div>
 
       {/* SECTION 4: INSTANT CONFLICT CHECKER */}
@@ -1935,6 +2092,11 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
                 >
                   <span className="font-mono font-bold">
                     #{idx + 1} · {slot.toUpperCase()}
+                    {isPoseTransfer && slot === 'Template'
+                      ? ' (POSE SOURCE)'
+                      : isPoseTransfer && slot === 'Face'
+                      ? ' (SUBJECT REF)'
+                      : ''}
                   </span>
                   <span className="text-[11px]">{uploaded ? '✓ Ready' : 'Upload slot'}</span>
                 </div>
@@ -1976,6 +2138,9 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
             )}
           </button>
         </div>
+
+        {/* Local Post-Generation Result Checklist (Zero AI calls) */}
+        <ResultChecklist items={swapChecklistItems} />
 
         {/* SECTION 6: RESULT LOG & PER-RECIPE TALLY */}
         <div className="pt-3 border-t border-white/[0.08] space-y-3">

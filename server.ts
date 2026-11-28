@@ -4,6 +4,12 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type { CameraAiTemplateAnalysis, CameraAiBaseAnalysis } from './src/types/index.js';
+import {
+  applyEditPhysicsToCategories,
+  evaluateEditPhysics,
+  sanitizeCategoryNote,
+  type RotationCornerMode,
+} from './src/services/editPhysics.js';
 
 dotenv.config();
 
@@ -2593,7 +2599,13 @@ const LOCK_ADVISOR_SERVER_CATALOG: ReadonlyArray<{ id: number; name: string; ite
 
 function sanitizeLockAdvisorDecisionOnServer(
   raw: any,
-  opts: { media: 'image' | 'video'; task: string; pinnedLocks: number[]; hasImage2: boolean }
+  opts: {
+    media: 'image' | 'video';
+    task: string;
+    pinnedLocks: number[];
+    hasImage2: boolean;
+    rotationCorners?: RotationCornerMode;
+  }
 ) {
   const validCatIds = new Set(LOCK_ADVISOR_SERVER_CATALOG.map((c) => c.id));
   const itemCounts = new Map(LOCK_ADVISOR_SERVER_CATALOG.map((c) => [c.id, c.items.length]));
@@ -2675,7 +2687,8 @@ function sanitizeLockAdvisorDecisionOnServer(
             .filter((n: number) => Number.isInteger(n) && n >= 0 && n < maxItems)
         )
       ).sort((a, b) => a - b);
-      const note = typeof src.note === 'string' && src.note.trim() ? src.note.trim() : undefined;
+      const rawNote = typeof src.note === 'string' && src.note.trim() ? src.note.trim() : undefined;
+      const note = sanitizeCategoryNote(id, rawNote, keep_item_indexes);
       return {
         id,
         status: 'partial' as const,
@@ -2766,17 +2779,32 @@ function sanitizeLockAdvisorDecisionOnServer(
       ? obj.clarifying_question.trim()
       : null;
 
+  const rotationCorners: RotationCornerMode = opts.rotationCorners === 'crop' ? 'crop' : 'fill';
+  const physics = evaluateEditPhysics({
+    task: opts.task,
+    rotationCorners,
+  });
+  const finalCategories =
+    physics.autoExceptions.length > 0
+      ? applyEditPhysicsToCategories(categories, physics)
+      : categories;
+
   return {
     media,
     understood_task,
     changes,
-    categories,
+    categories: finalCategories,
     addon_ids,
     change_block,
     uses_body_rules,
     uses_image_roles,
     conflicts,
     clarifying_question,
+    is_offline_draft: false,
+    auto_exceptions: physics.autoExceptions,
+    physics_change_bullets: physics.changeBullets,
+    footer_exception_suffix: physics.footerExceptionSuffix,
+    rotation_corners: rotationCorners,
   };
 }
 
@@ -2793,6 +2821,8 @@ app.post('/api/lock-advisor/analyze', async (req, res) => {
     const image1 = req.body?.image1;
     const image2 = req.body?.image2;
     const overrides = req.body?.overrides;
+    const rotationCorners: RotationCornerMode =
+      req.body?.rotationCorners === 'crop' ? 'crop' : 'fill';
 
     if (!task) {
       return res.status(400).json({ error: 'Please describe the edit task to analyze.' });
@@ -2876,6 +2906,7 @@ app.post('/api/lock-advisor/analyze', async (req, res) => {
       task,
       pinnedLocks,
       hasImage2: Boolean(image2?.data),
+      rotationCorners,
     });
 
     res.json({ success: true, decision });
@@ -2941,7 +2972,7 @@ if (!process.env.VERCEL) {
   });
 }
 
-export { app, formatServerErrorMessage };
+export { app, formatServerErrorMessage, sanitizeLockAdvisorDecisionOnServer };
 export default app;
 
 

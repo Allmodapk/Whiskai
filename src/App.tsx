@@ -46,7 +46,7 @@ import { CameraPlayboardStudio } from './components/CameraPlayboardStudio';
 import { SwapStudio } from './components/SwapStudio';
 import { CameraAI } from './components/CameraAI';
 import { PerspectivePlayboard } from './components/perspectivePlayboard/PerspectivePlayboard';
-import { LockAdvisor } from './components/LockAdvisor';
+import { LockAdvisor, type LockAdvisorRecipeMode } from './components/LockAdvisor';
 import {
   GeneralExtractorWorkspace,
   type SceneAccordionGroup,
@@ -77,6 +77,8 @@ import {
   Box,
   Play,
   ShieldCheck,
+  Wand2,
+  Info,
 } from 'lucide-react';
 
 function checkIsCameraRoute(): { isCameraRoute: boolean; mode: 'playboard' | 'extractor' } {
@@ -285,6 +287,12 @@ export default function App() {
     initialRoute.mode
   );
 
+  // Lock Advisor deep-link recipe shortcut (e.g. Restore & Clean Photo card on Home)
+  const [lockAdvisorInitialRecipe, setLockAdvisorInitialRecipe] =
+    useState<LockAdvisorRecipeMode>('custom');
+  const [lockAdvisorRecipeNonce, setLockAdvisorRecipeNonce] = useState<number>(0);
+  const [showCountsInfo, setShowCountsInfo] = useState<boolean>(false);
+
   // Sync dedicated route state on browser popstate / hashchange
   useEffect(() => {
     const syncRoute = () => {
@@ -406,10 +414,17 @@ export default function App() {
   };
 
   // Switch active tool inside Main Tools page
-  const handleSelectTool = (tool: ToolType) => {
+  const handleSelectTool = (
+    tool: ToolType,
+    opts?: { cameraMode?: 'playboard' | 'extractor'; lockRecipe?: LockAdvisorRecipeMode }
+  ) => {
     if (tool === 'camera_controller') {
-      handleCameraNewTabLaunch('playboard');
+      handleCameraNewTabLaunch(opts?.cameraMode || 'playboard');
       return;
+    }
+    if (tool === 'lock_advisor') {
+      setLockAdvisorInitialRecipe(opts?.lockRecipe || 'custom');
+      setLockAdvisorRecipeNonce((n) => n + 1);
     }
     triggerHaptic();
     const prevTool = activeTool;
@@ -1765,66 +1780,121 @@ export default function App() {
     lock_advisor: 'Lock Advisor',
   };
 
-  const HUB_TOOLS = [
+  type HubToolCard = {
+    key: string;
+    id: ToolType;
+    index: string;
+    category: 'analysis' | 'editing' | 'camera';
+    tag: string;
+    title: string;
+    desc: string;
+    useWhen: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accent: 'cyan' | 'violet' | 'featured';
+    cameraMode?: 'playboard' | 'extractor';
+    lockRecipe?: LockAdvisorRecipeMode;
+  };
+
+  const HUB_TOOLS: HubToolCard[] = [
     {
-      id: 'general_extractor' as const,
+      key: 'general_extractor',
+      id: 'general_extractor',
       index: '01',
-      category: 'analysis' as const,
-      tag: '13-Component Extraction',
+      category: 'analysis',
+      tag: '13+1 Components (14 with 2+ people)',
       title: 'General Prompt Extractor',
-      desc: 'Analyze a single image into detailed, editable visual components and build a grounded structured prompt.',
+      desc: 'Analyze a single image into 13 core visual components (+ interaction when 2+ people are present, 14 keys total) and build a grounded structured prompt.',
+      useWhen: 'Use this when breaking one photo into editable prompt parts before generating.',
       icon: Layers,
-      accent: 'cyan' as const,
+      accent: 'cyan',
     },
     {
-      id: 'subject_swapping' as const,
+      key: 'subject_swapping',
+      id: 'subject_swapping',
       index: '02',
-      category: 'editing' as const,
-      tag: 'Identity Transfer',
+      category: 'editing',
+      tag: 'Identity & Pose Transfer',
       title: 'Swap Studio',
-      desc: 'Swap subjects, outfits, or scene elements using modular multi-image controls and locked recipes.',
+      desc: 'Swap subjects, outfits, or scene elements — or run Pose Transfer — using modular multi-image controls and locked recipes.',
+      useWhen: 'Use this when placing a face/subject into a template photo or transferring a pose.',
       icon: UserCheck,
-      accent: 'violet' as const,
+      accent: 'violet',
     },
     {
-      id: 'camera_ai' as const,
+      key: 'camera_ai',
+      id: 'camera_ai',
       index: '03',
-      category: 'camera' as const,
+      category: 'camera',
       tag: 'Optical Re-Shoot',
       title: 'Camera AI',
       desc: 'Extract camera position and lens framing from any template photo, then re-shoot your own image from that setup.',
+      useWhen: 'Use this when copying the exact camera angle and lens from a reference photo.',
       icon: Camera,
-      accent: 'cyan' as const,
+      accent: 'cyan',
     },
     {
-      id: 'perspective_playboard' as const,
+      key: 'perspective_playboard',
+      id: 'perspective_playboard',
       index: '04',
-      category: 'camera' as const,
+      category: 'camera',
       tag: 'Interactive 3D Stage',
       title: '3D Perspective Playboard',
       desc: 'Orbit a virtual camera around a fixed 3D reference subject, lock the frame, and generate a precise camera prompt.',
+      useWhen: 'Use this when visually orbiting a 3D camera around your subject to plan a new angle.',
       icon: Box,
-      accent: 'featured' as const,
+      accent: 'featured',
     },
     {
-      id: 'camera_controller' as const,
+      key: 'camera_rig_3d',
+      id: 'camera_controller',
+      cameraMode: 'playboard',
       index: '05',
-      category: 'camera' as const,
-      tag: 'Full-Screen Rig',
-      title: 'Camera Angle Controller',
-      desc: 'Dedicated full-screen 3D pose & camera rig workspace for multi-angle staging and reference camera breakdown.',
+      category: 'camera',
+      tag: 'Full-Screen 3D Rig',
+      title: '3D Pose & Camera Rig',
+      desc: 'Dedicated full-screen 3D poseable mannequin and multi-angle camera rig for staging complex shots.',
+      useWhen: 'Use this when posing a full 3D figure and framing the camera in a dedicated full-screen rig.',
       icon: Compass,
-      accent: 'cyan' as const,
+      accent: 'cyan',
     },
     {
-      id: 'lock_advisor' as const,
+      key: 'camera_ref_breakdown',
+      id: 'camera_controller',
+      cameraMode: 'extractor',
       index: '06',
-      category: 'editing' as const,
+      category: 'analysis',
+      tag: '11-Component Optics',
+      title: 'Reference Camera Breakdown',
+      desc: 'Analyze any reference photograph into 11 editable optical, distance, elevation, and framing fields.',
+      useWhen: 'Use this when inspecting and editing every camera & lens parameter from a reference shot.',
+      icon: FileSearch,
+      accent: 'cyan',
+    },
+    {
+      key: 'lock_advisor',
+      id: 'lock_advisor',
+      lockRecipe: 'custom',
+      index: '07',
+      category: 'editing',
       tag: 'Prompt Guard',
       title: 'Lock Advisor',
-      desc: 'Describe an edit in plain words; get a conflict-checked i2i prompt with the right things locked.',
+      desc: 'Describe an edit in plain words; get a conflict-checked i2i prompt with the right elements strictly locked.',
+      useWhen: 'Use this when editing one thing in a photo while keeping everything else untouched.',
       icon: ShieldCheck,
-      accent: 'violet' as const,
+      accent: 'violet',
+    },
+    {
+      key: 'restore_clean_shortcut',
+      id: 'lock_advisor',
+      lockRecipe: 'restore',
+      index: '08',
+      category: 'editing',
+      tag: 'Cleanup Shortcut',
+      title: 'Restore & Clean Photo',
+      desc: 'Open Lock Advisor directly on the Restore & clean recipe with [3A] ~3% brightness anchor and anti-pox skin lock.',
+      useWhen: 'Use this when removing video overlays, held objects, glare, or an unwanted second person.',
+      icon: Wand2,
+      accent: 'violet',
     },
   ];
 
@@ -2065,12 +2135,24 @@ export default function App() {
               {HUB_TOOLS.map((tool) => {
                 const Icon = tool.icon;
                 const isSelected =
-                  activeNav === 'tools' && isWorkspaceOpen && activeTool === tool.id;
+                  activeNav === 'tools' &&
+                  isWorkspaceOpen &&
+                  activeTool === tool.id &&
+                  (!tool.lockRecipe || tool.lockRecipe === lockAdvisorInitialRecipe);
                 return (
                   <button
-                    key={tool.id}
+                    key={tool.key}
                     type="button"
-                    onClick={() => handleSelectTool(tool.id)}
+                    onClick={() => {
+                      if (tool.id === 'camera_controller') {
+                        openCameraInCurrentTab(tool.cameraMode || 'playboard');
+                      } else {
+                        handleSelectTool(tool.id, {
+                          cameraMode: tool.cameraMode,
+                          lockRecipe: tool.lockRecipe,
+                        });
+                      }
+                    }}
                     className={`w-full px-3 py-2.5 rounded-xl text-left flex items-start gap-2.5 border transition cursor-pointer ${
                       isSelected
                         ? 'studio-card-featured text-white'
@@ -2241,16 +2323,38 @@ export default function App() {
                         Visual Analysis &amp; Prompt Engineering
                       </h1>
                       <p className="text-xs sm:text-sm text-zinc-300/90 leading-relaxed">
-                        Understand images, control visual changes, and design precise AI-ready prompts across five dedicated studio tools.
+                        Understand images, control visual changes, and design precise AI-ready prompts across dedicated creative studio tools.
                       </p>
                     </div>
 
                     <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2.5 shrink-0">
                       <PWAInstallButton variant="banner" />
-                      <div className="flex items-center gap-3 text-xs font-mono text-zinc-400 tabular-nums">
-                        <span>{profileCount} Profiles</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{projectCount} Projects</span>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setShowCountsInfo((v) => !v)}
+                          title="Profiles are reusable saved subjects, outfits, and backgrounds. Projects are saved prompt blueprints you can reopen anytime."
+                          aria-expanded={showCountsInfo}
+                          className="flex items-center gap-2 text-xs font-mono text-zinc-400 hover:text-zinc-200 tabular-nums transition cursor-pointer"
+                        >
+                          <span>{profileCount} Profiles</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{projectCount} Projects</span>
+                          <Info className="w-3.5 h-3.5 text-zinc-500 hover:text-cyan-300 shrink-0" />
+                        </button>
+                        {showCountsInfo && (
+                          <div
+                            role="tooltip"
+                            className="absolute right-0 mt-2 w-64 sm:w-72 p-3 rounded-xl bg-[#0d1220] border border-cyan-400/35 shadow-xl text-left text-[11px] text-zinc-300 leading-relaxed z-30 space-y-1"
+                          >
+                            <div>
+                              <strong className="text-white">Profiles ({profileCount}):</strong> Reusable saved subjects, outfits, and background descriptions.
+                            </div>
+                            <div>
+                              <strong className="text-white">Projects ({projectCount}):</strong> Saved prompt blueprints and sessions you can reopen anytime.
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </section>
@@ -2295,29 +2399,39 @@ export default function App() {
                       {filteredHubTools.map((tool) => {
                         const Icon = tool.icon;
                         if (tool.id === 'camera_controller') {
+                          const targetMode = tool.cameraMode || 'playboard';
+                          const targetHref =
+                            targetMode === 'extractor'
+                              ? '/camera-controller?mode=extractor'
+                              : '/camera-controller';
                           return (
                             <div
-                              key={tool.id}
+                              key={tool.key}
                               className="studio-card rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4 hover:border-cyan-400/45 transition-colors"
                             >
-                              <div className="flex items-start gap-3.5">
-                                <div className="w-12 h-12 rounded-2xl bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-300 shrink-0">
-                                  <Icon className="w-5 h-5" />
+                              <div className="space-y-3">
+                                <div className="flex items-start gap-3.5">
+                                  <div className="w-12 h-12 rounded-2xl bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-300 shrink-0">
+                                    <Icon className="w-5 h-5" />
+                                  </div>
+                                  <div className="min-w-0 space-y-1">
+                                    <h3 className="font-display text-sm sm:text-base font-bold text-white">
+                                      {tool.title}
+                                    </h3>
+                                    <p className="text-xs text-zinc-400 leading-relaxed">{tool.desc}</p>
+                                  </div>
                                 </div>
-                                <div className="min-w-0 space-y-1">
-                                  <h3 className="font-display text-sm sm:text-base font-bold text-white">
-                                    {tool.title}
-                                  </h3>
-                                  <p className="text-xs text-zinc-400 leading-relaxed">{tool.desc}</p>
-                                </div>
+                                <p className="text-[11px] text-cyan-200/90 leading-snug border-l-2 border-cyan-400/40 pl-2.5">
+                                  {tool.useWhen}
+                                </p>
                               </div>
 
                               <div className="flex items-center gap-2 pt-3 border-t border-white/[0.07]">
                                 <a
-                                  href="/camera-controller"
+                                  href={targetHref}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  onClick={() => handleCameraNewTabLaunch('playboard')}
+                                  onClick={() => handleCameraNewTabLaunch(targetMode)}
                                   className="flex-1 min-h-[40px] px-3.5 py-2 rounded-full bg-cyan-400/15 hover:bg-cyan-400/25 border border-cyan-400/50 text-cyan-200 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
                                 >
                                   <span>Launch New Tab</span>
@@ -2325,7 +2439,7 @@ export default function App() {
                                 </a>
                                 <button
                                   type="button"
-                                  onClick={() => openCameraInCurrentTab('playboard')}
+                                  onClick={() => openCameraInCurrentTab(targetMode)}
                                   className="min-h-[40px] px-3.5 py-2 rounded-full bg-white/[0.05] hover:bg-white/[0.11] text-zinc-200 border border-white/10 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                                 >
                                   Open Here
@@ -2340,45 +2454,59 @@ export default function App() {
 
                         return (
                           <button
-                            key={tool.id}
+                            key={tool.key}
                             type="button"
-                            onClick={() => handleSelectTool(tool.id)}
+                            onClick={() =>
+                              handleSelectTool(tool.id, { lockRecipe: tool.lockRecipe })
+                            }
                             className={`rounded-2xl p-4 sm:p-5 text-left flex flex-col justify-between gap-4 transition-all cursor-pointer group ${
                               isFeatured
                                 ? 'studio-card-featured hover:border-violet-400/70'
                                 : 'studio-card hover:border-cyan-400/50 hover:bg-[#131928]'
                             }`}
                           >
-                            <div className="flex items-start gap-3.5 w-full">
-                              <div
-                                className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 border transition-colors ${
+                            <div className="space-y-3 w-full">
+                              <div className="flex items-start gap-3.5 w-full">
+                                <div
+                                  className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 border transition-colors ${
+                                    isViolet
+                                      ? 'bg-violet-500/15 border-violet-400/35 text-violet-300 group-hover:bg-violet-500/25'
+                                      : 'bg-cyan-400/12 border-cyan-400/30 text-cyan-300 group-hover:bg-cyan-400/20'
+                                  }`}
+                                >
+                                  <Icon className="w-5 h-5" />
+                                </div>
+
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <h3 className="font-display text-sm sm:text-base font-bold text-white group-hover:text-cyan-200 transition-colors truncate">
+                                      {tool.title}
+                                    </h3>
+                                    <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-cyan-300 shrink-0 transition-transform group-hover:translate-x-0.5" />
+                                  </div>
+                                  <p className="text-xs text-zinc-400 leading-relaxed line-clamp-3">
+                                    {tool.desc}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <p
+                                className={`text-[11px] leading-snug border-l-2 pl-2.5 ${
                                   isViolet
-                                    ? 'bg-violet-500/15 border-violet-400/35 text-violet-300 group-hover:bg-violet-500/25'
-                                    : 'bg-cyan-400/12 border-cyan-400/30 text-cyan-300 group-hover:bg-cyan-400/20'
+                                    ? 'text-violet-200/90 border-violet-400/40'
+                                    : 'text-cyan-200/90 border-cyan-400/40'
                                 }`}
                               >
-                                <Icon className="w-5 h-5" />
-                              </div>
-
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <h3 className="font-display text-sm sm:text-base font-bold text-white group-hover:text-cyan-200 transition-colors truncate">
-                                    {tool.title}
-                                  </h3>
-                                  <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-cyan-300 shrink-0 transition-transform group-hover:translate-x-0.5" />
-                                </div>
-                                <p className="text-xs text-zinc-400 leading-relaxed line-clamp-3">
-                                  {tool.desc}
-                                </p>
-                              </div>
+                                {tool.useWhen}
+                              </p>
                             </div>
 
-                            <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] w-full">
-                              <span className="text-[11px] font-mono text-zinc-500">
+                            <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] w-full gap-2">
+                              <span className="text-[11px] font-mono text-zinc-500 truncate">
                                 {tool.index} · {tool.tag}
                               </span>
                               <span
-                                className={`min-h-[32px] px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border transition ${
+                                className={`min-h-[32px] px-3.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border transition shrink-0 ${
                                   isViolet
                                     ? 'border-violet-400/60 bg-violet-500/15 text-violet-200 group-hover:bg-violet-500/25'
                                     : 'border-cyan-400/60 bg-cyan-400/12 text-cyan-200 group-hover:bg-cyan-400/22'
@@ -2398,14 +2526,17 @@ export default function App() {
                       <div className="p-3.5 rounded-xl bg-[#0e1422] border border-cyan-400/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="text-xs text-zinc-200">
                           <span className="font-bold text-white">
-                            Camera Angle Controller launched in a new tab.
+                            {cameraToolMode === 'extractor'
+                              ? 'Reference Camera Breakdown'
+                              : '3D Pose & Camera Rig'}{' '}
+                            launched in a new tab.
                           </span>{' '}
                           If popups are blocked on mobile, open it directly in this tab:
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            onClick={() => openCameraInCurrentTab('playboard')}
+                            onClick={() => openCameraInCurrentTab(cameraToolMode)}
                             className="min-h-[38px] px-3.5 py-1.5 rounded-xl studio-cta-primary text-xs font-bold transition cursor-pointer"
                           >
                             Open in Current Tab
@@ -2542,7 +2673,11 @@ export default function App() {
                       onOpenProjects={() => setActiveNav('projects')}
                     />
                   ) : (activeTool as string) === 'lock_advisor' ? (
-                    <LockAdvisor optimizeImageFile={optimizeImageFile} />
+                    <LockAdvisor
+                      optimizeImageFile={optimizeImageFile}
+                      initialRecipe={lockAdvisorInitialRecipe}
+                      initialRecipeNonce={lockAdvisorRecipeNonce}
+                    />
                   ) : (
                     <GeneralExtractorWorkspace
                       activeTool={activeTool}
@@ -2776,14 +2911,17 @@ export default function App() {
                   const Icon = tool.icon;
                   return (
                     <button
-                      key={tool.id}
+                      key={tool.key}
                       type="button"
                       onClick={() => {
                         setIsMobileDrawerOpen(false);
                         if (tool.id === 'camera_controller') {
-                          openCameraInCurrentTab('playboard');
+                          openCameraInCurrentTab(tool.cameraMode || 'playboard');
                         } else {
-                          handleSelectTool(tool.id);
+                          handleSelectTool(tool.id, {
+                            cameraMode: tool.cameraMode,
+                            lockRecipe: tool.lockRecipe,
+                          });
                         }
                       }}
                       className="w-full p-3 rounded-xl bg-[#0b101b] hover:bg-[#131a2a] border border-white/[0.08] flex items-center gap-3 text-left cursor-pointer"

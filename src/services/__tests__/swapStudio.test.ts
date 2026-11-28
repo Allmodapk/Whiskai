@@ -4,6 +4,7 @@ import {
   SWAP_V2_TEXT,
   SWAP_V3_1_TEXT,
   SWAP_V1_SUB_2_TEXT,
+  POSE_TRANSFER_TEXT,
   SWAP_PRESET_TEXT_BY_ID,
   normalizePresetWhitespace,
   SwapPresetId,
@@ -11,7 +12,9 @@ import {
 import {
   PRESET_SWITCHES,
   DEFAULT_SWAP_SWITCHES,
+  DEFAULT_POSE_TRANSFER_SWITCHES,
   assembleSwapPrompt,
+  assemblePoseTransferPrompt,
   getImagesNeeded,
   SwapMatrixSwitches,
 } from '../swapBlocks';
@@ -25,6 +28,7 @@ import {
   getRecipeRunTally,
   SwapRunLogEntry,
 } from '../swapRecipes';
+import { buildSwapResultChecklist } from '../lockRecipes';
 
 console.log('Running Swap Studio unit tests...');
 
@@ -272,7 +276,11 @@ console.log('Running Swap Studio unit tests...');
 
 // 7. Test Locked Presets Metadata, Image Hash, and Run Tally
 {
-  assert.equal(LOCKED_SWAP_PRESETS.length, 4);
+  assert.equal(LOCKED_SWAP_PRESETS.length, 5);
+  assert.ok(
+    LOCKED_SWAP_PRESETS.some((p) => p.presetId === 'pose_transfer' && p.name === 'Pose Transfer'),
+    'Pose Transfer must be registered in LOCKED_SWAP_PRESETS'
+  );
   const hashA = computeImageHash('data_sample_alpha_12345');
   const hashB = computeImageHash('data_sample_alpha_12345');
   const hashC = computeImageHash('data_sample_beta_67890');
@@ -288,6 +296,65 @@ console.log('Running Swap Studio unit tests...');
   assert.equal(tally.Worked, 2);
   assert.equal(tally['Body drift'], 1);
   assert.equal(tally['Lighting random'], 0);
+}
+
+// 8. Test Pose Transfer Preset, Role Naming, Required Blocks, Source Switches & Checklist
+{
+  // Default locked Pose Transfer returns exact verbatim POSE_TRANSFER_TEXT
+  const defaultPt = assembleSwapPrompt(PRESET_SWITCHES.pose_transfer, {
+    lockedPresetId: 'pose_transfer',
+    poseTransferSwitches: DEFAULT_POSE_TRANSFER_SWITCHES,
+  });
+  assert.equal(
+    defaultPt,
+    POSE_TRANSFER_TEXT,
+    'Default Pose Transfer preset must equal POSE_TRANSFER_TEXT verbatim'
+  );
+
+  // Required role names & blocks
+  assert.ok(defaultPt.includes('POSE SOURCE'));
+  assert.ok(defaultPt.includes('SUBJECT REFERENCE'));
+  assert.ok(defaultPt.includes('IMAGE ROLES (upload order does NOT matter'));
+  assert.ok(defaultPt.includes('POSE OVERRIDE'));
+  assert.ok(defaultPt.includes('SKIN (from SUBJECT REFERENCE only):'));
+  assert.ok(defaultPt.includes('LIGHTING (always from SUBJECT REFERENCE):'));
+  assert.ok(
+    defaultPt.includes('SCENE AND LIGHTING SOURCE (background and environment from SUBJECT REFERENCE):')
+  );
+  assert.ok(/chair|bed|support/i.test(defaultPt), 'Must instruct recreating support in scene style');
+  assert.ok(/recalculat/i.test(defaultPt) && /shadow/i.test(defaultPt), 'Must instruct recalculating shadows');
+
+  // Switching outfit & background to POSE SOURCE changes those sections cleanly
+  const poseSourceBoth = assemblePoseTransferPrompt({
+    outfit: 'pose_source',
+    background: 'pose_source',
+  });
+  assert.ok(poseSourceBoth.includes('OUTFIT (from POSE SOURCE):'));
+  assert.ok(
+    poseSourceBoth.includes(
+      'SCENE AND LIGHTING SOURCE (background and environment from POSE SOURCE, lit by SUBJECT REFERENCE):'
+    )
+  );
+  // Skin, face, body proportions & overall lighting still stay locked to SUBJECT REFERENCE
+  assert.ok(poseSourceBoth.includes('SKIN (from SUBJECT REFERENCE only):'));
+  assert.ok(poseSourceBoth.includes('LIGHTING (always from SUBJECT REFERENCE):'));
+  // Framing, crop, aspect ratio, camera angle & subject-to-frame ratio stay locked to POSE SOURCE
+  assert.ok(
+    poseSourceBoth.includes(
+      'Framing, crop, aspect ratio, camera angle, camera height, lens perspective, and subject-to-frame ratio must match POSE SOURCE exactly.'
+    )
+  );
+
+  // Checklist builder for Pose Transfer vs standard Swap
+  const ptChecklist = buildSwapResultChecklist({
+    isPoseTransfer: true,
+    switches: PRESET_SWITCHES.pose_transfer,
+    poseTransferOutfitSource: 'pose_source',
+    poseTransferBgSource: 'subject_reference',
+  });
+  assert.ok(ptChecklist.length >= 5);
+  assert.ok(ptChecklist.some((i) => /Outfit matches Pose Source/i.test(i.label)));
+  assert.ok(ptChecklist.some((i) => /Background matches Subject Reference/i.test(i.label)));
 }
 
 console.log('All Swap Studio unit tests passed!');

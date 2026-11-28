@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Eye,
   Film,
   HelpCircle,
   Image as ImageIcon,
@@ -15,10 +16,12 @@ import {
   PinOff,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Unlock,
   Upload,
+  Wand2,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -47,6 +50,21 @@ import {
   type LockStatus,
 } from '../services/lockAdvisor';
 import {
+  evaluateEditPhysics,
+  type RotationCornerMode,
+} from '../services/editPhysics';
+import {
+  DEFAULT_RESTORATION_TOGGLES,
+  RESTORATION_TOGGLE_META,
+  LOOK_AT_CAMERA_SEPARATE_PASS_WARNING,
+  LOOK_AT_CAMERA_HEAD_TURN_RISK_NOTE,
+  assembleRestorationPrompt,
+  assembleLookAtCameraPrompt,
+  buildLockResultChecklist,
+  type RestorationToggles,
+  type LookAtCameraMode,
+} from '../services/lockRecipes';
+import {
   LockAdvisorStorage,
   type LockAdvisorHistoryItem,
   type LockAdvisorPinPreset,
@@ -56,10 +74,36 @@ import {
   SegmentedTabs,
   StatusBanner,
 } from './ui/StudioPrimitives';
+import { ResultChecklist } from './ResultChecklist';
+
+export type LockAdvisorRecipeMode = 'custom' | 'restore' | 'look_at_camera';
 
 interface LockAdvisorProps {
   optimizeImageFile: (file: File, label?: string) => Promise<ImageDataItem>;
+  initialRecipe?: LockAdvisorRecipeMode;
+  initialRecipeNonce?: number;
 }
+
+const BEGINNER_CATEGORY_LABELS: Readonly<Record<number, string>> = {
+  1: 'Colors',
+  2: 'Face',
+  3: 'Skin',
+  4: 'Hair',
+  5: 'Pose',
+  6: 'Clothes',
+  7: 'Jewelry',
+  8: 'Background',
+  9: 'Light',
+  10: 'Camera',
+  11: 'Realism',
+  12: 'Photo quality',
+  13: 'Video motion',
+};
+
+const BEGINNER_ADDON_LABELS: Readonly<Record<'A' | 'B', string>> = {
+  A: 'Match newly revealed areas',
+  B: 'Blend edges & shadows naturally',
+};
 
 const EXAMPLE_TASKS: ReadonlyArray<{ label: string; text: string }> = [
   {
@@ -99,17 +143,42 @@ async function copyTextWithFallback(text: string): Promise<void> {
   }
 }
 
-export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) => {
+export const LockAdvisor: React.FC<LockAdvisorProps> = ({
+  optimizeImageFile,
+  initialRecipe = 'custom',
+  initialRecipeNonce = 0,
+}) => {
   const isOnline = useOnlineStatus();
   const img1InputRef = useRef<HTMLInputElement | null>(null);
   const img2InputRef = useRef<HTMLInputElement | null>(null);
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Recipe mode: Custom Edit | Restore & clean | Look at camera
+  const [recipeMode, setRecipeMode] = useState<LockAdvisorRecipeMode>(initialRecipe);
+  const [isAdvancedMode, setIsAdvancedMode] = useState<boolean>(false);
+
+  // Restoration recipe toggles (Item 4)
+  const [restorationToggles, setRestorationToggles] = useState<RestorationToggles>(
+    DEFAULT_RESTORATION_TOGGLES
+  );
+
+  // Look at camera recipe mode (Item 6)
+  const [lookAtCameraMode, setLookAtCameraMode] = useState<LookAtCameraMode>('eyes_only');
+
+  useEffect(() => {
+    setRecipeMode(initialRecipe);
+  }, [initialRecipe, initialRecipeNonce]);
 
   const [task, setTask] = useState<string>('');
   const [debouncedTask, setDebouncedTask] = useState<string>('');
   const [media, setMedia] = useState<LockMediaType>('image');
   const [image1, setImage1] = useState<ImageDataItem | null>(null);
   const [image2, setImage2] = useState<ImageDataItem | null>(null);
+
+  // Edit-Physics controls (Item 1) & Offline draft editable CHANGE text (Item 3)
+  const [rotationCorners, setRotationCorners] = useState<RotationCornerMode>('fill');
+  const [disabledAutoExceptionIds, setDisabledAutoExceptionIds] = useState<Set<string>>(new Set());
+  const [offlineChangeOverride, setOfflineChangeOverride] = useState<string | null>(null);
 
   const [pinnedLocks, setPinnedLocks] = useState<number[]>([]);
   const [presets, setPresets] = useState<LockAdvisorPinPreset[]>(() =>
@@ -149,10 +218,23 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
     }, 1800);
   };
 
-  // Instant local category detection from typed task
+  const getCategoryDisplayName = (catId: number, fallbackName: string): string =>
+    isAdvancedMode ? fallbackName : BEGINNER_CATEGORY_LABELS[catId] || fallbackName;
+
+  // Instant local category detection & edit-physics preview from typed task
   const localDetection = useMemo(
     () => detectTouchedCategories(debouncedTask),
     [debouncedTask]
+  );
+
+  const physicsPreview = useMemo(
+    () =>
+      evaluateEditPhysics({
+        task: task.trim() || debouncedTask,
+        rotationCorners,
+        disabledExceptionIds: disabledAutoExceptionIds,
+      }),
+    [task, debouncedTask, rotationCorners, disabledAutoExceptionIds]
   );
 
   // Base decision: AI decision when available, otherwise instant deterministic local draft
@@ -164,6 +246,8 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
         pinnedLocks,
         hasImage2: Boolean(image2),
         overrides,
+        rotationCorners,
+        disabledAutoExceptionIds,
       });
     }
     const draft = buildLocalDraftDecision({
@@ -171,6 +255,8 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
       media,
       pinnedLocks,
       hasImage2: Boolean(image2),
+      rotationCorners,
+      disabledAutoExceptionIds,
     });
     return sanitizeDecision(draft, {
       media,
@@ -178,17 +264,45 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
       pinnedLocks,
       hasImage2: Boolean(image2),
       overrides,
+      rotationCorners,
+      disabledAutoExceptionIds,
     });
-  }, [aiDecision, debouncedTask, task, media, pinnedLocks, image2, overrides]);
+  }, [
+    aiDecision,
+    debouncedTask,
+    task,
+    media,
+    pinnedLocks,
+    image2,
+    overrides,
+    rotationCorners,
+    disabledAutoExceptionIds,
+  ]);
 
-  // Final working decision with any manual add-on toggles applied
+  // Final working decision with manual add-on toggles and optional offline CHANGE edit applied
   const workingDecision = useMemo<LockDecision>(() => {
     const addons = addonOverrides !== null ? addonOverrides : baseDecision.addon_ids;
+    const isOfflineDraft = !aiDecision && Boolean(task.trim());
+    const effectiveChangeBlock =
+      isOfflineDraft && offlineChangeOverride !== null
+        ? offlineChangeOverride
+        : baseDecision.change_block;
     return {
       ...baseDecision,
       addon_ids: addons,
+      change_block: effectiveChangeBlock,
+      is_offline_draft: isOfflineDraft,
     };
-  }, [baseDecision, addonOverrides]);
+  }, [baseDecision, addonOverrides, aiDecision, task, offlineChangeOverride]);
+
+  const toggleAutoExceptionChip = (chipId: string) => {
+    setDisabledAutoExceptionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(chipId)) next.delete(chipId);
+      else next.add(chipId);
+      return next;
+    });
+  };
 
   // Merge debounced local conflicts with AI conflicts, deduped by id
   const activeConflicts = useMemo<Conflict[]>(() => {
@@ -212,13 +326,51 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
     return activeConflicts.some((c) => !aiIds.has(c.id));
   }, [aiDecision, hasUserOverrides, activeConflicts]);
 
-  // Assembled prompt (pure deterministic output from verbatim catalog)
+  // Assembled prompt (pure deterministic output — identical in Beginner & Advanced modes)
   const assembledPrompt = useMemo(() => {
+    if (recipeMode === 'restore') {
+      return assembleRestorationPrompt(restorationToggles);
+    }
+    if (recipeMode === 'look_at_camera') {
+      return assembleLookAtCameraPrompt(lookAtCameraMode);
+    }
     if (!task.trim() && !aiDecision && !image2) return '';
     return assembleLockPrompt(workingDecision, LOCK_CATALOG, {
       short: outputMode === 'short',
     });
-  }, [task, aiDecision, image2, workingDecision, outputMode]);
+  }, [
+    recipeMode,
+    restorationToggles,
+    lookAtCameraMode,
+    task,
+    aiDecision,
+    image2,
+    workingDecision,
+    outputMode,
+  ]);
+
+  // Local post-generation checklist (zero AI calls)
+  const resultChecklistItems = useMemo(
+    () =>
+      buildLockResultChecklist({
+        recipeMode,
+        decision: workingDecision,
+        restorationToggles,
+        lookMode: lookAtCameraMode,
+        hasRotationRule: physicsPreview.hasRotationRule,
+        rotationCorners,
+        hasRemovalRule: physicsPreview.matchedRuleIds.includes('removal'),
+        hasReframeRule: physicsPreview.matchedRuleIds.includes('reframe_crop'),
+      }),
+    [
+      recipeMode,
+      workingDecision,
+      restorationToggles,
+      lookAtCameraMode,
+      physicsPreview,
+      rotationCorners,
+    ]
+  );
 
   const lockedCount = useMemo(
     () =>
@@ -409,6 +561,7 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
         task: effectiveTask,
         media,
         pinnedLocks,
+        rotationCorners,
       };
       if (image1) {
         payload.image1 = { data: image1.data, mimeType: image1.mimeType };
@@ -435,9 +588,12 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
         task: effectiveTask,
         pinnedLocks,
         hasImage2: Boolean(image2),
+        rotationCorners,
+        disabledAutoExceptionIds,
       });
 
       setAiDecision(cleanDecision);
+      setOfflineChangeOverride(null);
       setOverrides({});
       setAddonOverrides(null);
       setDismissedConflictIds(new Set());
@@ -472,11 +628,24 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
   };
 
   const handleClearAll = () => {
+    if (recipeMode === 'restore') {
+      setRestorationToggles(DEFAULT_RESTORATION_TOGGLES);
+      showToast('Reset restoration toggles');
+      return;
+    }
+    if (recipeMode === 'look_at_camera') {
+      setLookAtCameraMode('eyes_only');
+      showToast('Reset to Eyes only');
+      return;
+    }
     setTask('');
     setDebouncedTask('');
     setImage1(null);
     setImage2(null);
     setAiDecision(null);
+    setOfflineChangeOverride(null);
+    setDisabledAutoExceptionIds(new Set());
+    setRotationCorners('fill');
     setOverrides({});
     setAddonOverrides(null);
     setDismissedConflictIds(new Set());
@@ -486,17 +655,20 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
   };
 
   const handleCopyPrompt = async () => {
-    if (!task.trim() || !assembledPrompt) return;
+    if (!assembledPrompt) return;
     await copyTextWithFallback(assembledPrompt);
     showToast('Copied prompt');
   };
 
   const handleReloadHistoryItem = (item: LockAdvisorHistoryItem) => {
+    setRecipeMode('custom');
     setTask(item.task);
     setDebouncedTask(item.task);
     setMedia(item.media);
     setPinnedLocks(item.pinnedLocks);
     setAiDecision(item.decision);
+    setOfflineChangeOverride(null);
+    setDisabledAutoExceptionIds(new Set());
     setOverrides({});
     setAddonOverrides(null);
     setDismissedConflictIds(new Set());
@@ -511,7 +683,7 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
     [workingDecision.categories, media]
   );
 
-  const isCopyDisabled = !task.trim();
+  const isCopyDisabled = recipeMode === 'custom' ? !task.trim() && !assembledPrompt : !assembledPrompt;
 
   return (
     <div className="space-y-4 pb-28">
@@ -548,25 +720,84 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
               Lock Advisor
             </h1>
             <p className="text-xs text-zinc-400 mt-0.5 max-w-2xl">
-              Describe an edit in plain words; check task conflicts against all 13 lock categories and assemble one copy-ready prompt.
+              Describe an edit in plain words, restore &amp; clean a photo, or redirect gaze — with strict deterministic locks.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 text-xs text-zinc-400 font-mono tabular-nums">
-          <span>
-            <strong className="text-cyan-300">{lockedCount}</strong>/
-            {media === 'video' ? 13 : 12} active
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            <strong className="text-violet-300">{workingDecision.addon_ids.length}</strong> add-ons
-          </span>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {recipeMode === 'custom' && (
+            <button
+              type="button"
+              onClick={() => setIsAdvancedMode((v) => !v)}
+              aria-pressed={isAdvancedMode}
+              className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                isAdvancedMode
+                  ? 'bg-violet-500/20 border-violet-400/50 text-violet-100'
+                  : 'bg-[#101521] border-white/[0.1] text-zinc-300 hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{isAdvancedMode ? 'Advanced view' : 'Advanced'}</span>
+            </button>
+          )}
+          {recipeMode === 'custom' && isAdvancedMode && (
+            <div className="flex items-center gap-2 text-xs text-zinc-400 font-mono tabular-nums">
+              <span>
+                <strong className="text-cyan-300">{lockedCount}</strong>/
+                {media === 'video' ? 13 : 12} active
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="text-violet-300">{workingDecision.addon_ids.length}</strong> add-ons
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Recipe Mode Bar: Custom Edit | Restore & clean | Look at camera */}
+      <div className="studio-panel rounded-2xl p-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="grid grid-cols-3 gap-1.5 w-full sm:w-auto sm:flex">
+          {(
+            [
+              { id: 'custom', label: 'Custom edit', icon: ShieldCheck },
+              { id: 'restore', label: 'Restore & clean', icon: Wand2 },
+              { id: 'look_at_camera', label: 'Look at camera', icon: Eye },
+            ] as const
+          ).map((tab) => {
+            const TabIcon = tab.icon;
+            const active = recipeMode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setRecipeMode(tab.id)}
+                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition cursor-pointer ${
+                  active
+                    ? 'bg-cyan-400/18 border-cyan-400/60 text-cyan-100'
+                    : 'bg-transparent border-transparent text-zinc-400 hover:text-white hover:bg-white/[0.04]'
+                }`}
+              >
+                <TabIcon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="text-[11px] text-zinc-400 px-2 hidden md:block">
+          {recipeMode === 'custom'
+            ? isAdvancedMode
+              ? 'Advanced view: catalog IDs & technical lock states'
+              : 'Simple view: plain-language lock controls (identical prompt output)'
+            : recipeMode === 'restore'
+            ? 'Modular photo cleanup with [3A] ~3% tone anchor & anti-pox skin lock'
+            : 'Separate post-restoration gaze & subtle head-turn pass'}
         </div>
       </div>
 
       {/* Offline notice (respects existing offline status while allowing local rules) */}
-      {!isOnline && (
+      {!isOnline && recipeMode === 'custom' && (
         <StatusBanner
           tone="warning"
           icon={<WifiOff className="w-4 h-4 text-amber-400" />}
@@ -576,7 +807,183 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
         </StatusBanner>
       )}
 
-      {/* Main Responsive Layout: Task + Results (Left/Top) & Lock Grid + Output (Right/Bottom) */}
+      {/* RECIPE VIEW 2: RESTORE & CLEAN (Item 4) */}
+      {recipeMode === 'restore' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-5 studio-panel rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="space-y-1">
+              <h2 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                <Wand2 className="w-4 h-4 text-cyan-300" />
+                <span>Restore &amp; clean switches</span>
+              </h2>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Toggle only the issues present in your photo. Turning a switch off removes its instructions from every section of the prompt automatically.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              {RESTORATION_TOGGLE_META.map((item) => {
+                const active = restorationToggles[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      setRestorationToggles((prev) => ({
+                        ...prev,
+                        [item.key]: !prev[item.key],
+                      }))
+                    }
+                    className={`w-full min-h-[54px] p-3 rounded-xl border text-left flex items-start gap-3 transition cursor-pointer ${
+                      active
+                        ? 'bg-cyan-400/12 border-cyan-400/50 text-white'
+                        : 'bg-[#0a0e17] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 mt-0.5 ${
+                        active
+                          ? 'bg-cyan-400 border-cyan-400 text-slate-950'
+                          : 'border-zinc-500 bg-[#080b13]'
+                      }`}
+                    >
+                      {active && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-white">{item.label}</div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
+                        {item.shortDesc}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="rounded-xl bg-[#090d16] border border-white/[0.08] p-3 text-[11px] text-zinc-400 leading-relaxed space-y-1">
+              <div className="font-semibold text-zinc-200">Always included in Restore &amp; clean:</div>
+              <div>
+                • [3A] Brightness &amp; tone anchor (keeps overall brightness &amp; skin color within ~3%, preserving natural daylight and shadows).
+              </div>
+              <div>
+                • Need the subject to look at the camera too? Run <strong className="text-cyan-300">Look at camera</strong> as a separate pass afterward.
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 space-y-4">
+            <div className="studio-panel rounded-2xl p-4 sm:p-5 space-y-3">
+              <div>
+                <h2 className="font-display text-sm font-bold text-white">
+                  Copy-ready restoration prompt
+                </h2>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Assembled deterministically from active switches only — zero leftover clauses for disabled items.
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#070a11] border border-white/[0.1] p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words select-text min-h-[220px] max-h-[480px] overflow-y-auto text-zinc-100">
+                {assembledPrompt}
+              </div>
+              <ResultChecklist items={resultChecklistItems} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RECIPE VIEW 3: LOOK AT CAMERA (Item 6) */}
+      {recipeMode === 'look_at_camera' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-5 space-y-4">
+            <StatusBanner
+              tone="warning"
+              title="Run as a separate pass AFTER restoration"
+              icon={<AlertTriangle className="w-4 h-4 text-amber-400" />}
+            >
+              {LOOK_AT_CAMERA_SEPARATE_PASS_WARNING}
+            </StatusBanner>
+
+            <div className="studio-panel rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="space-y-1">
+                <h2 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-cyan-300" />
+                  <span>Choose gaze adjustment</span>
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Pick Eyes only for zero head-angle risk, or Head + eyes for a subtle turn up to ~15°.
+                </p>
+              </div>
+
+              <div className="space-y-2.5">
+                {(
+                  [
+                    {
+                      id: 'eyes_only' as const,
+                      title: 'Eyes only (safest)',
+                      desc: 'Redirects only the irises and pupils toward the lens. Eyelids, expression, and head angle stay 100% locked.',
+                    },
+                    {
+                      id: 'head_and_eyes' as const,
+                      title: 'Head + eyes (~15° max)',
+                      desc: 'Adds a subtle natural head turn of up to about 15 degrees plus direct eye contact while locking identity and shoulders.',
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = lookAtCameraMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setLookAtCameraMode(opt.id)}
+                      className={`w-full p-3.5 rounded-xl border text-left transition cursor-pointer space-y-1 ${
+                        active
+                          ? 'bg-cyan-400/12 border-cyan-400/60 text-white'
+                          : 'bg-[#0a0e17] border-white/[0.08] text-zinc-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-xs font-bold text-white flex items-center justify-between gap-2">
+                        <span>{opt.title}</span>
+                        {active && <Check className="w-4 h-4 text-cyan-300 shrink-0" />}
+                      </div>
+                      <p className="text-[11px] text-zinc-400 leading-relaxed">{opt.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                className={`rounded-xl border p-3 text-xs leading-relaxed ${
+                  lookAtCameraMode === 'head_and_eyes'
+                    ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
+                    : 'bg-[#090d16] border-white/[0.08] text-zinc-400'
+                }`}
+              >
+                {LOOK_AT_CAMERA_HEAD_TURN_RISK_NOTE}
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 space-y-4">
+            <div className="studio-panel rounded-2xl p-4 sm:p-5 space-y-3">
+              <div>
+                <h2 className="font-display text-sm font-bold text-white">
+                  Copy-ready gaze prompt
+                </h2>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Deterministic separate-pass prompt — copy and run on your already-restored image.
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#070a11] border border-white/[0.1] p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words select-text min-h-[220px] max-h-[480px] overflow-y-auto text-zinc-100">
+                {assembledPrompt}
+              </div>
+              <ResultChecklist items={resultChecklistItems} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RECIPE VIEW 1: CUSTOM EDIT (Main Responsive Layout: Task + Results & Lock Grid + Output) */}
+      {recipeMode === 'custom' && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* LEFT COLUMN (Task Card, Results, Conflicts, History) */}
         <div className="lg:col-span-5 space-y-4">
@@ -604,10 +1011,105 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
               ref={taskInputRef}
               rows={3}
               value={task}
-              onChange={(e) => setTask(e.target.value)}
+              onChange={(e) => {
+                setTask(e.target.value);
+                setOfflineChangeOverride(null);
+              }}
               placeholder="e.g. Change the current outfit to full sleeves and trousers, keep everything else untouched."
               className="w-full bg-[#090d16] border border-white/[0.12] focus:border-cyan-400 rounded-xl p-3 text-sm text-white placeholder:text-zinc-500 outline-none resize-y min-h-[92px] leading-relaxed"
             />
+
+            {/* Edit-Physics: Rotation Corners (Fill | Crop) option when tilt/rotate detected */}
+            {physicsPreview.hasRotationRule && (
+              <div className="rounded-xl bg-cyan-400/8 border border-cyan-400/35 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-cyan-200">
+                    Rotation detected · Empty corners
+                  </div>
+                  <div className="text-[11px] text-zinc-300">
+                    {rotationCorners === 'fill'
+                      ? 'Fill empty corners seamlessly from adjacent background.'
+                      : 'Crop inward to remove empty corners, then scale back to original resolution.'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#080c15] border border-white/10 shrink-0">
+                  {(
+                    [
+                      { id: 'fill', label: 'Fill (default)' },
+                      { id: 'crop', label: 'Crop' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setRotationCorners(opt.id)}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        rotationCorners === opt.id
+                          ? 'bg-cyan-400 text-slate-950 font-bold'
+                          : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Edit-Physics: Auto-added exception chips (visible & untickable) */}
+            {(workingDecision.auto_exceptions || []).length > 0 && (
+              <div className="rounded-xl bg-[#090d16] border border-violet-400/30 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-violet-200">
+                    Auto-added exceptions (tap to untick)
+                  </span>
+                  <span className="text-[10px] font-mono text-zinc-400">
+                    {(workingDecision.auto_exceptions || []).filter(
+                      (c) => !disabledAutoExceptionIds.has(c.id)
+                    ).length}
+                    /{(workingDecision.auto_exceptions || []).length} active
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(workingDecision.auto_exceptions || []).map((chip) => {
+                    const isActive = !disabledAutoExceptionIds.has(chip.id);
+                    const catDef = CATS.find((c) => c.id === chip.categoryId);
+                    const catLabel = catDef
+                      ? isAdvancedMode
+                        ? `[${catDef.id}]`
+                        : getCategoryDisplayName(catDef.id, catDef.name)
+                      : '';
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => toggleAutoExceptionChip(chip.id)}
+                        title={chip.text}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-medium border flex items-center gap-1.5 transition cursor-pointer ${
+                          isActive
+                            ? 'bg-violet-500/20 border-violet-400/50 text-violet-100'
+                            : 'bg-[#101521] border-white/[0.08] text-zinc-500 line-through'
+                        }`}
+                      >
+                        <span
+                          className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 ${
+                            isActive
+                              ? 'bg-violet-400 border-violet-400 text-slate-950'
+                              : 'border-zinc-600'
+                          }`}
+                        >
+                          {isActive && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                        </span>
+                        <span>
+                          Auto-added exception · {catLabel}: {chip.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* 4 Example Chips */}
             <div className="space-y-1.5">
@@ -621,6 +1123,8 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                       setTask(ex.text);
                       setDebouncedTask(ex.text);
                       setAiDecision(null);
+                      setOfflineChangeOverride(null);
+                      setDisabledAutoExceptionIds(new Set());
                       setOverrides({});
                       setAddonOverrides(null);
                       setDismissedConflictIds(new Set());
@@ -637,7 +1141,7 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
             {!aiDecision && localDetection.categoryIds.length > 0 && (
               <div className="pt-1 border-t border-white/[0.07] space-y-1.5">
                 <div className="text-[11px] text-zinc-400">
-                  Detected categories (local rules)
+                  {isAdvancedMode ? 'Detected categories (local rules)' : 'What your edit touches'}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {localDetection.categoryIds.map((cid) => {
@@ -656,8 +1160,8 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                             : 'bg-cyan-400/10 border-cyan-400/35 text-cyan-200 hover:bg-cyan-400/20'
                         }`}
                       >
-                        <span className="font-mono">[{cat.id}]</span>
-                        <span>{cat.name}</span>
+                        {isAdvancedMode && <span className="font-mono">[{cat.id}]</span>}
+                        <span>{getCategoryDisplayName(cat.id, cat.name)}</span>
                         {isPinned && <Pin className="w-3 h-3" />}
                       </button>
                     );
@@ -825,7 +1329,8 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                               : 'bg-[#111622] border-white/[0.08] text-zinc-400 hover:text-white'
                           }`}
                         >
-                          <span className="font-mono">[{cat.id}]</span> {cat.name}
+                          {isAdvancedMode && <span className="font-mono">[{cat.id}] </span>}
+                          {getCategoryDisplayName(cat.id, cat.name)}
                         </button>
                       );
                     })}
@@ -883,6 +1388,37 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
               </StatusBanner>
             )}
           </div>
+
+          {/* Offline draft review banner + editable CHANGE text (Item 3) */}
+          {!aiDecision && task.trim().length > 0 && (
+            <div className="studio-panel rounded-2xl p-4 border-amber-400/45 bg-amber-950/20 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Offline draft: review the CHANGE text</span>
+                </div>
+                {offlineChangeOverride !== null && (
+                  <button
+                    type="button"
+                    onClick={() => setOfflineChangeOverride(null)}
+                    className="text-[11px] text-amber-300 hover:text-white underline cursor-pointer"
+                  >
+                    Reset draft
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-zinc-300 leading-relaxed">
+                Filler words were trimmed locally. Edit the CHANGE line below before copying, or run Analyze with AI for a full review.
+              </p>
+              <textarea
+                rows={2}
+                value={workingDecision.change_block}
+                onChange={(e) => setOfflineChangeOverride(e.target.value)}
+                aria-label="Editable offline draft CHANGE text"
+                className="w-full bg-[#090d16] border border-amber-400/35 focus:border-amber-400 rounded-xl p-2.5 text-xs text-white outline-none resize-y min-h-[60px] leading-relaxed"
+              />
+            </div>
+          )}
 
           {/* 2. RESULT: UNDERSTOOD AS + CLARIFYING QUESTION + CONFLICTS */}
           {aiDecision && (
@@ -1075,10 +1611,12 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-sm font-bold text-white">
-                  Lock controls
+                  {isAdvancedMode ? 'Lock controls' : 'What stays the same'}
                 </h2>
                 <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Tap Locked, Partial, or Released to override any category.
+                  {isAdvancedMode
+                    ? 'Tap Locked, Partial, or Released to override any category.'
+                    : 'Choose Keep the same, Let it adapt, or Change this for each part of the photo.'}
                 </p>
               </div>
 
@@ -1102,6 +1640,10 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                 const isOverridden = Boolean(overrides[catDef.id]);
                 const isPinned = pinnedLocks.includes(catDef.id);
                 const isExpanded = expandedCatIds.has(catDef.id);
+                const catAutoChips = (workingDecision.auto_exceptions || []).filter(
+                  (chip) => chip.categoryId === catDef.id
+                );
+                const displayName = getCategoryDisplayName(catDef.id, catDef.name);
 
                 return (
                   <div
@@ -1116,11 +1658,13 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono text-xs text-cyan-300 shrink-0">
-                          [{catDef.id}]
-                        </span>
+                        {isAdvancedMode && (
+                          <span className="font-mono text-xs text-cyan-300 shrink-0">
+                            [{catDef.id}]
+                          </span>
+                        )}
                         <span className="text-sm font-semibold text-white truncate">
-                          {catDef.name}
+                          {displayName}
                         </span>
                         {isOverridden && (
                           <span className="text-[10px] font-mono font-semibold text-violet-300 bg-violet-500/20 border border-violet-400/40 rounded px-1.5 py-0.5 shrink-0">
@@ -1130,7 +1674,7 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                         <button
                           type="button"
                           onClick={() => togglePin(catDef.id)}
-                          aria-label={isPinned ? `Unpin ${catDef.name}` : `Pin ${catDef.name} always locked`}
+                          aria-label={isPinned ? `Unpin ${displayName}` : `Pin ${displayName} always locked`}
                           title={isPinned ? 'Pinned always locked' : 'Pin always locked'}
                           className={`min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
                             isPinned
@@ -1140,7 +1684,7 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                         >
                           {isPinned ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
                         </button>
-                        {catDecision.status === 'locked' && (
+                        {isAdvancedMode && catDecision.status === 'locked' && (
                           <button
                             type="button"
                             onClick={() =>
@@ -1164,14 +1708,20 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                         )}
                       </div>
 
-                      {/* Tri-state Locked / Partial / Released */}
+                      {/* Tri-state: Beginner ("Keep the same / Let it adapt / Change this") vs Advanced ("Locked / Partial / Released") */}
                       <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#070a11] border border-white/[0.08] shrink-0">
                         {(
-                          [
-                            { id: 'locked', label: 'Locked', Icon: Lock },
-                            { id: 'partial', label: 'Partial', Icon: Sparkles },
-                            { id: 'released', label: 'Released', Icon: Unlock },
-                          ] as const
+                          isAdvancedMode
+                            ? ([
+                                { id: 'locked', label: 'Locked', Icon: Lock },
+                                { id: 'partial', label: 'Partial', Icon: Sparkles },
+                                { id: 'released', label: 'Released', Icon: Unlock },
+                              ] as const)
+                            : ([
+                                { id: 'locked', label: 'Keep the same', Icon: Lock },
+                                { id: 'partial', label: 'Let it adapt', Icon: Sparkles },
+                                { id: 'released', label: 'Change this', Icon: Unlock },
+                              ] as const)
                         ).map(({ id, label }) => {
                           const active = catDecision.status === id;
                           const activeClass =
@@ -1185,7 +1735,7 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                               key={id}
                               type="button"
                               onClick={() => handleStatusChange(catDef.id, id)}
-                              className={`min-h-[34px] px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                              className={`min-h-[34px] px-2 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
                                 active
                                   ? activeClass
                                   : 'text-zinc-400 hover:text-white border border-transparent'
@@ -1198,13 +1748,47 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                       </div>
                     </div>
 
+                    {/* Auto-added exception chips attached to this category (untickable) */}
+                    {catAutoChips.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {catAutoChips.map((chip) => {
+                          const isActive = !disabledAutoExceptionIds.has(chip.id);
+                          return (
+                            <button
+                              key={chip.id}
+                              type="button"
+                              aria-pressed={isActive}
+                              onClick={() => toggleAutoExceptionChip(chip.id)}
+                              title={chip.text}
+                              className={`min-h-[28px] px-2 py-0.5 rounded-md text-[11px] font-medium border flex items-center gap-1.5 transition cursor-pointer ${
+                                isActive
+                                  ? 'bg-violet-500/20 border-violet-400/50 text-violet-100'
+                                  : 'bg-[#0b101b] border-white/[0.08] text-zinc-500 line-through'
+                              }`}
+                            >
+                              <span
+                                className={`w-3 h-3 rounded border flex items-center justify-center shrink-0 ${
+                                  isActive
+                                    ? 'bg-violet-400 border-violet-400 text-slate-950'
+                                    : 'border-zinc-600'
+                                }`}
+                              >
+                                {isActive && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                              </span>
+                              <span>Auto-added exception: {chip.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     {/* One-line muted reason */}
                     <p className="text-xs text-zinc-400 leading-snug">
                       {catDecision.reason}
                     </p>
 
-                    {/* Locked items preview on expand */}
-                    {catDecision.status === 'locked' && isExpanded && (
+                    {/* Locked items preview on expand (Advanced view) */}
+                    {isAdvancedMode && catDecision.status === 'locked' && isExpanded && (
                       <ul className="text-[11px] text-zinc-400 space-y-1 pl-3 border-t border-white/[0.06] pt-2 list-disc">
                         {catDef.items.map((itemText) => (
                           <li key={itemText}>{itemText}</li>
@@ -1216,7 +1800,9 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                     {catDecision.status === 'partial' && (
                       <div className="pt-2 border-t border-violet-400/20 space-y-2.5">
                         <div className="text-[11px] font-medium text-violet-200">
-                          Kept items (tick what stays locked):
+                          {isAdvancedMode
+                            ? 'Kept items (tick what stays locked):'
+                            : 'Tick what should stay the same:'}
                         </div>
                         <div className="space-y-1.5">
                           {catDef.items.map((itemText, idx) => {
@@ -1242,7 +1828,7 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
 
                         <div className="space-y-1">
                           <label className="text-[11px] text-violet-200 block">
-                            Exception note
+                            {isAdvancedMode ? 'Exception note' : 'How it should adapt'}
                           </label>
                           <input
                             type="text"
@@ -1262,7 +1848,9 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
             {/* 2 Add-ons */}
             <div className="pt-3 border-t border-white/[0.08] space-y-2">
               <div className="text-xs font-semibold text-zinc-300">
-                Add-ons for edits that reveal new areas
+                {isAdvancedMode
+                  ? 'Add-ons for edits that reveal new areas'
+                  : 'Extra polish for newly exposed areas'}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {ADDS.map((addon) => {
@@ -1289,8 +1877,10 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
                       </span>
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-white">
-                          {addon.name}{' '}
-                          <span className="font-mono text-cyan-300">[{addon.id}]</span>
+                          {isAdvancedMode ? addon.name : BEGINNER_ADDON_LABELS[addon.id]}{' '}
+                          {isAdvancedMode && (
+                            <span className="font-mono text-cyan-300">[{addon.id}]</span>
+                          )}
                         </div>
                         <div className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
                           {addon.items.join(', ')}
@@ -1303,7 +1893,7 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
             </div>
           </div>
 
-          {/* 4. OUTPUT BLOCK (Dark mono block + Full | Short toggle) */}
+          {/* 4. OUTPUT BLOCK (Dark mono block + Full | Short toggle + ResultChecklist) */}
           <div className="studio-panel rounded-2xl p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1332,9 +1922,12 @@ export const LockAdvisor: React.FC<LockAdvisorProps> = ({ optimizeImageFile }) =
             >
               {assembledPrompt || 'Describe an edit above to assemble your locked i2i prompt.'}
             </div>
+
+            {assembledPrompt && <ResultChecklist items={resultChecklistItems} />}
           </div>
         </div>
       </div>
+      )}
 
       {/* Toast notification */}
       {copyToast && (

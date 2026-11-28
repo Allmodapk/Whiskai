@@ -4,6 +4,15 @@ import {
   LOCK_CATALOG,
   type LockCatalog,
 } from './lockCatalog';
+import {
+  applyEditPhysicsToCategories,
+  cleanOfflineChangeText,
+  evaluateEditPhysics,
+  formatStrictFooterWithSuffix,
+  sanitizeCategoryNote,
+  type AutoExceptionChip,
+  type RotationCornerMode,
+} from './editPhysics';
 
 export type LockStatus = 'locked' | 'partial' | 'released';
 export type LockMediaType = 'image' | 'video';
@@ -53,6 +62,11 @@ export interface LockDecision {
   uses_image_roles: boolean;
   conflicts: Conflict[];
   clarifying_question: string | null;
+  is_offline_draft?: boolean;
+  auto_exceptions?: AutoExceptionChip[];
+  physics_change_bullets?: string[];
+  footer_exception_suffix?: string | null;
+  rotation_corners?: RotationCornerMode;
 }
 
 export const LOCK_ADVISOR_SYSTEM_INSTRUCTION =
@@ -357,6 +371,9 @@ export interface SanitizeDecisionOptions {
   hasImage2?: boolean;
   overrides?: Partial<Record<number, LockCategoryDecision>>;
   catalog?: LockCatalog;
+  rotationCorners?: RotationCornerMode;
+  disabledAutoExceptionIds?: ReadonlySet<string> | readonly string[];
+  applyEditPhysics?: boolean;
 }
 
 export function sanitizeDecision(
@@ -470,7 +487,8 @@ export function sanitizeDecision(
         )
       ).sort((a, b) => a - b);
 
-      const note = typeof src.note === 'string' && src.note.trim() ? src.note.trim() : undefined;
+      const rawNote = typeof src.note === 'string' && src.note.trim() ? src.note.trim() : undefined;
+      const note = sanitizeCategoryNote(id, rawNote, keepIndexes, { catalog });
       return {
         id,
         status: 'partial',
@@ -605,17 +623,56 @@ export function sanitizeDecision(
       ? obj.clarifying_question.trim()
       : null;
 
+  const rotationCorners: RotationCornerMode =
+    options.rotationCorners === 'crop' || obj.rotation_corners === 'crop' ? 'crop' : 'fill';
+
+  const shouldApplyPhysics = options.applyEditPhysics !== false && Boolean(fallbackTask);
+  const physics = shouldApplyPhysics
+    ? evaluateEditPhysics({
+        task: fallbackTask,
+        rotationCorners,
+        disabledExceptionIds: options.disabledAutoExceptionIds,
+      })
+    : null;
+
+  const manualOverrideIds = Object.keys(overrides).map((k) => Number(k));
+  const finalCategories =
+    physics && physics.autoExceptions.length > 0
+      ? applyEditPhysicsToCategories(categories, physics, {
+          disabledExceptionIds: options.disabledAutoExceptionIds,
+          manualOverrideIds,
+          catalog,
+        })
+      : categories;
+
+  const is_offline_draft =
+    typeof obj.is_offline_draft === 'boolean' ? obj.is_offline_draft : undefined;
+
   return {
     media,
     understood_task: understoodTask,
     changes,
-    categories,
+    categories: finalCategories,
     addon_ids,
     change_block,
     uses_body_rules,
     uses_image_roles,
     conflicts,
     clarifying_question,
+    ...(is_offline_draft !== undefined ? { is_offline_draft } : {}),
+    ...(physics && physics.autoExceptions.length > 0
+      ? {
+          auto_exceptions: physics.autoExceptions,
+          physics_change_bullets: physics.changeBullets,
+          footer_exception_suffix: physics.footerExceptionSuffix,
+          rotation_corners: rotationCorners,
+        }
+      : {
+          auto_exceptions: [],
+          physics_change_bullets: [],
+          footer_exception_suffix: null,
+          rotation_corners: rotationCorners,
+        }),
   };
 }
 
@@ -629,10 +686,26 @@ export function buildLocalDraftDecision(params: {
   pinnedLocks?: number[];
   hasImage2?: boolean;
   catalog?: LockCatalog;
+  rotationCorners?: RotationCornerMode;
+  disabledAutoExceptionIds?: ReadonlySet<string> | readonly string[];
 }): LockDecision {
-  const { task, media, pinnedLocks = [], hasImage2 = false, catalog = LOCK_CATALOG } = params;
+  const {
+    task,
+    media,
+    pinnedLocks = [],
+    hasImage2 = false,
+    catalog = LOCK_CATALOG,
+    rotationCorners = 'fill',
+    disabledAutoExceptionIds,
+  } = params;
   const cleanTask = (task || '').trim();
+  const cleanedChange = cleanOfflineChangeText(cleanTask);
   const detection = detectTouchedCategories(cleanTask);
+  const physics = evaluateEditPhysics({
+    task: cleanTask,
+    rotationCorners,
+    disabledExceptionIds: disabledAutoExceptionIds,
+  });
   const touchedSet = new Set(detection.categoryIds);
   const pinnedSet = new Set(pinnedLocks);
 
@@ -738,14 +811,20 @@ export function buildLocalDraftDecision(params: {
 
   const changeBlock = isSleeveAndTrousersModify
     ? 'Modify the current outfit to full-length sleeves and full-length trousers, keeping the original color, fabric, and pattern.'
-    : cleanTask;
+    : cleanedChange;
+
+  const detectedCatIds = Array.from(
+    new Set([...detection.categoryIds, ...physics.touchedCategories])
+  )
+    .filter((id) => !(id === 13 && media === 'image'))
+    .sort((a, b) => a - b);
 
   const changes: LockChangeItem[] =
-    detection.categoryIds.length > 0
+    detectedCatIds.length > 0
       ? [
           {
-            what: cleanTask || 'Edit detected elements',
-            category_ids: detection.categoryIds.filter((id) => !(id === 13 && media === 'image')),
+            what: cleanedChange || 'Edit detected elements',
+            category_ids: detectedCatIds,
           },
         ]
       : [];
@@ -761,7 +840,7 @@ export function buildLocalDraftDecision(params: {
   return sanitizeDecision(
     {
       media,
-      understood_task: cleanTask || 'Describe an edit to plan locks.',
+      understood_task: cleanedChange || 'Describe an edit to plan locks.',
       changes,
       categories,
       addon_ids: addonIds,
@@ -770,13 +849,65 @@ export function buildLocalDraftDecision(params: {
       uses_image_roles: usesImageRoles,
       conflicts: localConflicts,
       clarifying_question: null,
+      is_offline_draft: true,
     },
-    { media, task: cleanTask, pinnedLocks, hasImage2, catalog }
+    {
+      media,
+      task: cleanTask,
+      pinnedLocks,
+      hasImage2,
+      catalog,
+      rotationCorners,
+      disabledAutoExceptionIds,
+    }
   );
 }
 
 export interface AssembleLockPromptOptions {
   short?: boolean;
+}
+
+function buildChangeItemsForAssembly(decision: LockDecision): string[] {
+  const cleanChange = (decision.change_block || '').trim();
+  const physicsBullets = (decision.physics_change_bullets || [])
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  const items: string[] = [];
+  if (cleanChange) {
+    // Split multi-line change_block into individual clean items if user/AI wrote bullets or numbered lines
+    const rawLines = cleanChange
+      .split('\n')
+      .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+      .filter(Boolean);
+    for (const line of rawLines) {
+      if (!items.some((existing) => existing.toLowerCase() === line.toLowerCase())) {
+        items.push(line);
+      }
+    }
+  }
+
+  // If AI listed >1 distinct changes in decision.changes and change_block was only a single line,
+  // include the distinct items when physics bullets aren't already expanding it
+  if (items.length <= 1 && decision.changes.length > 1) {
+    const fromChanges = decision.changes.map((c) => c.what.trim()).filter(Boolean);
+    if (fromChanges.length > 1) {
+      items.length = 0;
+      for (const line of fromChanges) {
+        if (!items.some((existing) => existing.toLowerCase() === line.toLowerCase())) {
+          items.push(line);
+        }
+      }
+    }
+  }
+
+  for (const bullet of physicsBullets) {
+    if (!items.some((existing) => existing.toLowerCase() === bullet.toLowerCase())) {
+      items.push(bullet);
+    }
+  }
+
+  return items;
 }
 
 /**
@@ -798,12 +929,24 @@ export function assembleLockPrompt(
 
   const chosenAdds = catalog.adds.filter((a) => decision.addon_ids.includes(a.id));
   const cleanChange = (decision.change_block || '').trim();
+  const changeItems = buildChangeItemsForAssembly(decision);
+  const isMultiChange = changeItems.length > 1 || decision.changes.length > 1;
+  const effectiveChangeHeader = isMultiChange
+    ? 'CHANGE (the only permitted edits):'
+    : catalog.changeHeader;
+  const effectiveStrictFooter = formatStrictFooterWithSuffix(
+    catalog.strictFooter,
+    decision.footer_exception_suffix
+  );
 
   if (short) {
     const lines: string[] = [];
 
     if (activeLocks.length > 0) {
-      lines.push('STRICT LOCK INSTRUCTION (locked element wins on conflict):');
+      const footerHint = decision.footer_exception_suffix
+        ? `locked element wins${decision.footer_exception_suffix}`
+        : 'locked element wins on conflict';
+      lines.push(`STRICT LOCK INSTRUCTION (${footerHint}):`);
       const fullLocked = activeLocks
         .filter((c) => c.status === 'locked')
         .map((c) => {
@@ -831,10 +974,13 @@ export function assembleLockPrompt(
 
     if (decision.uses_image_roles) {
       lines.push(
-        `CHANGE (the only permitted edit): Replace the outfit in Image 1 with Image 2 (outfit only; body fixed, re-light to Image 1).${cleanChange ? ` ${cleanChange}` : ''}`
+        `${effectiveChangeHeader} Replace the outfit in Image 1 with Image 2 (outfit only; body fixed, re-light to Image 1).${cleanChange ? ` ${cleanChange}` : ''}`
       );
-    } else if (cleanChange) {
-      lines.push(`${catalog.changeHeader} ${cleanChange.replace(/\s+/g, ' ')}`);
+    } else if (changeItems.length > 0) {
+      const formattedShortChange = isMultiChange
+        ? changeItems.map((c, idx) => `${idx + 1}. ${c}`).join(' ')
+        : changeItems[0].replace(/\s+/g, ' ');
+      lines.push(`${effectiveChangeHeader} ${formattedShortChange}`);
       if (decision.uses_body_rules) {
         lines.push(
           'Body rules: Fit follows actual body contours; never reshape body; do not hide neck, ears, hands, or accessories; match pose/lighting and skin.'
@@ -880,7 +1026,7 @@ export function assembleLockPrompt(
       }
     }
 
-    lockSection += catalog.strictFooter;
+    lockSection += effectiveStrictFooter;
     parts.push(lockSection);
   }
 
@@ -888,8 +1034,11 @@ export function assembleLockPrompt(
     const imgBlock =
       catalog.imageRules + (cleanChange ? `\n\nEXTRA NOTES:\n${cleanChange}` : '');
     parts.push(imgBlock);
-  } else if (cleanChange) {
-    let changeSection = `${catalog.changeHeader}\n${cleanChange}`;
+  } else if (changeItems.length > 0) {
+    const changeBody = isMultiChange
+      ? changeItems.map((item, idx) => `${idx + 1}. ${item}`).join('\n')
+      : changeItems[0];
+    let changeSection = `${effectiveChangeHeader}\n${changeBody}`;
     if (decision.uses_body_rules) {
       changeSection += `\n\n${catalog.bodyRules}`;
     }

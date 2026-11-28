@@ -31,7 +31,7 @@ export const ScanProgressPanel: React.FC<ScanProgressPanelProps> = ({ currentSta
             Analyzing Reference Image
           </h3>
           <p className="text-xs text-zinc-400">
-            {fallbackNotice || 'Extracting 13 grounded visual, anatomical, and optical components'}
+            {fallbackNotice || 'Extracting 13 core visual components (+ interaction for 2+ people)'}
           </p>
         </div>
       </div>
@@ -69,7 +69,7 @@ export const ScanProgressPanel: React.FC<ScanProgressPanelProps> = ({ currentSta
 
       <div className="mt-6 pt-4 border-t border-[#1f232d] flex items-center justify-between text-[11px] text-zinc-500">
         <span>Whiskai Studio</span>
-        <span>13-Component Grounded Analysis</span>
+        <span>13+1 Component Analysis (14 with 2+ people)</span>
       </div>
     </div>
   );

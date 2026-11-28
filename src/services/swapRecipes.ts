@@ -2,8 +2,10 @@ import { SwapPresetId } from './swapPresets';
 import {
   SwapMatrixSwitches,
   SwapTextAnchors,
+  PoseTransferSwitches,
   PRESET_SWITCHES,
   DEFAULT_SWAP_SWITCHES,
+  DEFAULT_POSE_TRANSFER_SWITCHES,
 } from './swapBlocks';
 
 export const SWAP_STUDIO_SCHEMA_VERSION = 1;
@@ -67,6 +69,16 @@ export const LOCKED_SWAP_PRESETS: SwapRecipe[] = [
     createdAt: 0,
     updatedAt: 0,
   },
+  {
+    id: 'preset_pose_transfer',
+    name: 'Pose Transfer',
+    description: 'Re-pose SUBJECT REFERENCE (FACE) into POSE SOURCE (TEMPLATE) with strict pose/gaze override and switchable outfit & background.',
+    isLockedPreset: true,
+    presetId: 'pose_transfer',
+    switches: { ...PRESET_SWITCHES.pose_transfer },
+    createdAt: 0,
+    updatedAt: 0,
+  },
 ];
 
 interface StoredUserRecipesEnvelope {
@@ -100,6 +112,7 @@ export interface SwapWorkspacePersistedState {
   faceHasClearExpression: boolean;
   anchors: SwapTextAnchors;
   templateScanSummary?: SwapTemplateScanSummary | null;
+  poseTransferSwitches?: PoseTransferSwitches;
 }
 
 export type SwapRunResultTag =
@@ -291,6 +304,7 @@ export function getDefaultSwapWorkspaceState(): SwapWorkspacePersistedState {
     faceHasClearExpression: true,
     anchors: { ...DEFAULT_SWAP_ANCHORS },
     templateScanSummary: null,
+    poseTransferSwitches: { ...DEFAULT_POSE_TRANSFER_SWITCHES },
   };
 }
 
@@ -327,6 +341,10 @@ export function getPersistedSwapWorkspace(): SwapWorkspacePersistedState {
       ...(raw.anchors || {}),
     },
     templateScanSummary: raw.templateScanSummary || null,
+    poseTransferSwitches: {
+      ...DEFAULT_POSE_TRANSFER_SWITCHES,
+      ...(raw.poseTransferSwitches || {}),
+    },
   };
 }
 

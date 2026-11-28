@@ -322,7 +322,7 @@ export const GeneralExtractorWorkspace: React.FC<GeneralExtractorWorkspaceProps>
                   imageUrl={referenceImage.previewUrl}
                   imageName={referenceImage.name || 'Uploaded Reference'}
                   aspectRatioLabel={outputRatio}
-                  toolBadgeLabel="13-Component Reference"
+                  toolBadgeLabel="13+1 Component Reference"
                   isScanning={isScanning}
                   compact
                 />
@@ -331,7 +331,7 @@ export const GeneralExtractorWorkspace: React.FC<GeneralExtractorWorkspaceProps>
               <div className="flex-1 space-y-3 w-full">
                 <div>
                   <div className="text-xs font-mono font-medium text-cyan-300">
-                    Optical Source · 13-Component Extraction
+                    Optical Source · 13+1 Component Extraction (14 keys with 2+ people)
                   </div>
                   <div className="font-display text-sm sm:text-base font-bold text-white truncate mt-0.5">
                     {referenceImage.name || 'Uploaded Reference Image'}
@@ -633,7 +633,7 @@ export const GeneralExtractorWorkspace: React.FC<GeneralExtractorWorkspaceProps>
             <div className="space-y-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-display font-bold text-white text-sm sm:text-base">
-                  13-Component Visual Analysis
+                  Visual Analysis (13 Core · 14 with 2+ People)
                 </span>
                 <span className="text-zinc-600" aria-hidden="true">
                   ·
@@ -714,7 +714,7 @@ export const GeneralExtractorWorkspace: React.FC<GeneralExtractorWorkspaceProps>
                   imageUrl={referenceImage.previewUrl}
                   imageName={referenceImage.name || 'Analyzed Reference'}
                   aspectRatioLabel={outputRatio}
-                  toolBadgeLabel="13-Component Optical Source"
+                  toolBadgeLabel="13+1 Component Optical Source"
                   isScanning={isScanning}
                 />
               )}
