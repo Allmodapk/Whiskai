@@ -20,6 +20,7 @@ import {
   RefreshCw,
   X,
   Info,
+  ArrowLeft,
 } from 'lucide-react';
 import {
   SwapMatrixSwitches,
@@ -62,6 +63,13 @@ import {
 } from '../services/swapConflicts';
 import { buildSwapResultChecklist } from '../services/lockRecipes';
 import { ResultChecklist } from './ResultChecklist';
+import { GuidedSwapView } from './GuidedSwapView';
+import {
+  GuidedSwapFieldKey,
+  GuidedSwapSelections,
+  createDefaultGuidedSelections,
+  setGuidedSelection,
+} from '../services/guidedSwap';
 import { StorageService } from '../services/storage';
 import { postApiJson } from '../services/apiClient';
 import { normalizeScanResult } from '../services/scanNormalizer';
@@ -180,8 +188,15 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
   optimizeImageFile = defaultOptimizeImageFile,
   onOpenProjects,
 }) => {
-  // Load initial persisted workspace state
+  // Guided mode opens by default; Advanced preserves the full existing recipe/matrix studio.
+  const [studioMode, setStudioMode] = useState<'guided' | 'advanced'>('guided');
+  const [guidedSelections, setGuidedSelections] = useState<GuidedSwapSelections>(() =>
+    createDefaultGuidedSelections()
+  );
+
+  // Load initial persisted workspace state (Advanced mode only; never mutated by Guided selections)
   const initialWorkspace = useMemo(() => getPersistedSwapWorkspace(), []);
+  const hasMountedWorkspaceRef = useRef(false);
   const [recipes, setRecipes] = useState<SwapRecipe[]>(() => getAllSwapRecipes());
   const [activeRecipeId, setActiveRecipeId] = useState<string>(initialWorkspace.activeRecipeId);
   const [switches, setSwitches] = useState<SwapMatrixSwitches>(initialWorkspace.switches);
@@ -266,8 +281,12 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
   );
   const isPoseTransfer = activeRecipe.presetId === 'pose_transfer';
 
-  // Persist workspace settings on every change (never storing images)
+  // Persist Advanced workspace settings only when Advanced state changes (never on initial Guided mount)
   useEffect(() => {
+    if (!hasMountedWorkspaceRef.current) {
+      hasMountedWorkspaceRef.current = true;
+      return;
+    }
     savePersistedSwapWorkspace({
       schemaVersion: 1,
       activeRecipeId,
@@ -785,8 +804,64 @@ export const SwapStudio: React.FC<SwapStudioProps> = ({
   const matchedPresetId = useMemo(() => matchPresetBySwitches(switches), [switches]);
   const [mobileSection, setMobileSection] = useState<'recipes' | 'images' | 'matrix' | 'output'>('recipes');
 
+  // Guided-only image upload handler (reuses optimizeImageFile without mutating Advanced anchors/recipes)
+  const handleGuidedImageUpload = async (
+    slot: 'pose' | 'subject',
+    file: File | undefined | null
+  ) => {
+    if (!file) return;
+    try {
+      const optimized = await optimizeImageFile(file);
+      if (slot === 'pose') {
+        setTemplateImage(optimized);
+      } else {
+        setFaceImage(optimized);
+      }
+    } catch (err) {
+      console.warn(`SwapStudio Guided image upload failed for ${slot}:`, err);
+    }
+  };
+
+  const handleGuidedSelectionChange = <K extends GuidedSwapFieldKey>(
+    key: K,
+    value: GuidedSwapSelections[K]
+  ) => {
+    setGuidedSelections((prev) => setGuidedSelection(prev, key, value));
+  };
+
+  if (studioMode === 'guided') {
+    return (
+      <GuidedSwapView
+        poseImage={templateImage}
+        subjectImage={faceImage}
+        onUploadPoseImage={(file) => handleGuidedImageUpload('pose', file)}
+        onUploadSubjectImage={(file) => handleGuidedImageUpload('subject', file)}
+        onClearPoseImage={() => setTemplateImage(null)}
+        onClearSubjectImage={() => setFaceImage(null)}
+        selections={guidedSelections}
+        onChangeSelection={handleGuidedSelectionChange}
+        onOpenAdvanced={() => setStudioMode('advanced')}
+      />
+    );
+  }
+
   return (
     <div className="space-y-5">
+      {/* Return to Guided Mode Banner */}
+      <div className="studio-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => setStudioMode('guided')}
+          className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-100 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+        >
+          <ArrowLeft className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+          <span>Guided</span>
+        </button>
+        <span className="text-xs font-mono text-zinc-400 truncate">
+          Advanced Swap Studio · Recipes, 4 Slots &amp; Source Matrix
+        </span>
+      </div>
+
       {/* Mobile-only 4-Step Section Switcher */}
       <div className="lg:hidden grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#0e1118] border border-white/[0.09]">
         {(

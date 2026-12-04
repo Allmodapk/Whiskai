@@ -24,10 +24,23 @@ import {
 } from '../swapConflicts';
 import {
   LOCKED_SWAP_PRESETS,
+  SWAP_STORAGE_KEYS,
   computeImageHash,
   getRecipeRunTally,
+  getAllSwapRecipes,
+  duplicateSwapRecipe,
+  getSwapRecipeById,
   SwapRunLogEntry,
 } from '../swapRecipes';
+import {
+  DEFAULT_GUIDED_SWAP_SELECTIONS,
+  GUIDED_EDITABLE_ROWS,
+  GUIDED_LOCKED_ROWS,
+  createDefaultGuidedSelections,
+  setGuidedSelection,
+  buildGuidedSourceSummary,
+  assembleGuidedSwapPrompt,
+} from '../guidedSwap';
 import { buildSwapResultChecklist } from '../lockRecipes';
 
 console.log('Running Swap Studio unit tests...');
@@ -355,6 +368,231 @@ console.log('Running Swap Studio unit tests...');
   assert.ok(ptChecklist.length >= 5);
   assert.ok(ptChecklist.some((i) => /Outfit matches Pose Source/i.test(i.label)));
   assert.ok(ptChecklist.some((i) => /Background matches Subject Reference/i.test(i.label)));
+}
+
+// 9. Guided Swap: Defaults, Determinism, Ordered Roles & Plain-Language Summary
+{
+  const defaults = createDefaultGuidedSelections();
+  assert.deepEqual(defaults, DEFAULT_GUIDED_SWAP_SELECTIONS);
+  assert.equal(GUIDED_LOCKED_ROWS.length, 2);
+  assert.equal(GUIDED_LOCKED_ROWS[0].label, 'Pose & framing');
+  assert.equal(GUIDED_LOCKED_ROWS[0].source, 'image1');
+  assert.equal(GUIDED_LOCKED_ROWS[1].label, 'Facial identity & body proportions');
+  assert.equal(GUIDED_LOCKED_ROWS[1].source, 'image2');
+  assert.equal(GUIDED_EDITABLE_ROWS.length, 7);
+
+  for (const row of GUIDED_EDITABLE_ROWS) {
+    assert.equal(
+      defaults[row.key],
+      'image2',
+      `Default Guided choice for ${row.label} must be image2`
+    );
+  }
+
+  const promptRun1 = assembleGuidedSwapPrompt(defaults);
+  const promptRun2 = assembleGuidedSwapPrompt(defaults);
+  assert.equal(promptRun1, promptRun2, 'Guided Swap prompt must be deterministic');
+
+  // Explicit ordered roles at top; never asks model to guess from image contents
+  assert.ok(
+    promptRun1.startsWith('IMAGE ROLES (attach photos in this exact order'),
+    'Must start with explicit ordered IMAGE ROLES block'
+  );
+  assert.ok(
+    promptRun1.includes('Image 1 = Pose Reference; Image 2 = Subject Reference.'),
+    'Must state explicit Image 1 and Image 2 roles'
+  );
+  assert.ok(
+    !/upload order does NOT matter|identify each image by its content/i.test(promptRun1),
+    'Guided prompt must NOT ask model to guess roles from image contents'
+  );
+
+  // Default goal and plain-language summary
+  const defaultSummary = buildGuidedSourceSummary(defaults);
+  assert.equal(
+    defaultSummary.headline,
+    'Put the person from Image 2 in Image 1’s pose and framing; keep the other visible details from Image 2.'
+  );
+  assert.ok(promptRun1.includes(defaultSummary.headline));
+  assert.equal(defaultSummary.hybridBackground, null);
+}
+
+// 10. Guided Swap: Outfit changes ONLY its own source and GOAL, reversible byte-for-byte
+{
+  const defaults = createDefaultGuidedSelections();
+  const basePrompt = assembleGuidedSwapPrompt(defaults);
+  const outfitImg1 = setGuidedSelection(defaults, 'outfit', 'image1');
+  const outfitPrompt = assembleGuidedSwapPrompt(outfitImg1);
+
+  assert.equal(outfitImg1.outfit, 'image1');
+  assert.equal(outfitImg1.lighting, 'image2');
+  assert.equal(outfitImg1.background, 'image2');
+  assert.equal(outfitImg1.expressionGaze, 'image2');
+
+  const splitSections = (text: string) => text.split('\n\n');
+  const baseSections = splitSections(basePrompt);
+  const outfitSections = splitSections(outfitPrompt);
+  assert.equal(baseSections.length, outfitSections.length);
+
+  // Find which sections changed: ONLY GOAL (index 1) and OUTFIT & FOOTWEAR (index 6)
+  const changedIndices = baseSections
+    .map((sec, idx) => (sec !== outfitSections[idx] ? idx : -1))
+    .filter((idx) => idx >= 0);
+  assert.deepEqual(
+    changedIndices,
+    [1, 6],
+    'Switching Outfit must alter only GOAL and the OUTFIT & FOOTWEAR section'
+  );
+  assert.ok(outfitSections[6].startsWith('OUTFIT & FOOTWEAR (Source: Image 1):'));
+  assert.ok(
+    outfitSections[6].includes('replacing Image 2’s clothing completely'),
+    'Outfit=Image 1 must have no contradictory Image 2 outfit instruction'
+  );
+  assert.ok(
+    !outfitPrompt.includes('OUTFIT & FOOTWEAR (Source: Image 2):'),
+    'Must not retain old Outfit source heading'
+  );
+
+  // Switching back to Image 2 restores exact default prompt
+  const restored = setGuidedSelection(outfitImg1, 'outfit', 'image2');
+  assert.equal(assembleGuidedSwapPrompt(restored), basePrompt);
+}
+
+// 11. Guided Swap: All 3 Background choices (incl. bedroom/kitchen hybrid) never alter Lighting
+{
+  const base = createDefaultGuidedSelections();
+  const baseLightingPrompt = assembleGuidedSwapPrompt(base)
+    .split('\n\n')
+    .find((s) => s.startsWith('OVERALL LIGHTING'));
+  assert.ok(baseLightingPrompt?.includes('OVERALL LIGHTING (Source: Image 2):'));
+
+  const bgImage1 = setGuidedSelection(base, 'background', 'image1');
+  assert.equal(bgImage1.lighting, 'image2', 'Background=Image 1 must not change Lighting');
+  const bg1Prompt = assembleGuidedSwapPrompt(bgImage1);
+  assert.ok(bg1Prompt.includes('BACKGROUND & ENVIRONMENT (Source: Image 1):'));
+  assert.equal(
+    bg1Prompt.split('\n\n').find((s) => s.startsWith('OVERALL LIGHTING')),
+    baseLightingPrompt
+  );
+
+  const bgHybrid = setGuidedSelection(bgImage1, 'background', 'image1_layout_image2_style');
+  assert.equal(bgHybrid.lighting, 'image2', 'Hybrid background must not change Lighting');
+  const bgHybridPrompt = assembleGuidedSwapPrompt(bgHybrid);
+  assert.ok(
+    bgHybridPrompt.includes(
+      'BACKGROUND & ENVIRONMENT (Source: Image 1’s layout, styled like Image 2):'
+    )
+  );
+  assert.ok(
+    bgHybridPrompt.includes('bedroom') && bgHybridPrompt.includes('kitchen'),
+    'Hybrid background must clearly explain keeping Image 1 room type (bedroom vs kitchen)'
+  );
+  assert.ok(
+    bgHybridPrompt.includes('never convert Image 1’s room into Image 2’s room type'),
+    'Hybrid background must forbid converting room type'
+  );
+  assert.ok(
+    !bgHybridPrompt.includes('BACKGROUND & ENVIRONMENT (Source: Image 1):') &&
+      !bgHybridPrompt.includes('BACKGROUND & ENVIRONMENT (Source: Image 2):'),
+    'Hybrid background must replace direct background choices with zero contradiction'
+  );
+  assert.equal(
+    bgHybridPrompt.split('\n\n').find((s) => s.startsWith('OVERALL LIGHTING')),
+    baseLightingPrompt
+  );
+
+  // Also test when Lighting is Image 1 and Background cycles through all 3 modes
+  const lightImg1 = setGuidedSelection(base, 'lighting', 'image1');
+  const lightImg1BgHybrid = setGuidedSelection(
+    lightImg1,
+    'background',
+    'image1_layout_image2_style'
+  );
+  assert.equal(lightImg1BgHybrid.lighting, 'image1');
+  assert.ok(
+    assembleGuidedSwapPrompt(lightImg1BgHybrid).includes('OVERALL LIGHTING (Source: Image 1):')
+  );
+}
+
+// 12. Guided Swap: Expression & gaze, Skin, and Hair never override locked head angle or identity/body
+{
+  const base = createDefaultGuidedSelections();
+  const exprImg1 = setGuidedSelection(base, 'expressionGaze', 'image1');
+  const exprPrompt = assembleGuidedSwapPrompt(exprImg1);
+  assert.ok(exprPrompt.includes('EXPRESSION & GAZE (Source: Image 1):'));
+  assert.ok(
+    exprPrompt.includes('must NOT replace Image 2’s facial identity or facial bone structure')
+  );
+  assert.ok(
+    exprPrompt.includes('must NOT alter Image 1’s locked head angle, head tilt, or head turn')
+  );
+
+  const skinHairImg1 = setGuidedSelection(
+    setGuidedSelection(base, 'skin', 'image1'),
+    'hairstyle',
+    'image1'
+  );
+  const shPrompt = assembleGuidedSwapPrompt(skinHairImg1);
+  assert.ok(shPrompt.includes('SKIN COLOR, TONE & TEXTURE (Source: Image 1):'));
+  assert.ok(
+    shPrompt.includes(
+      'must NOT alter Image 2’s facial identity, facial structure, or body proportions'
+    )
+  );
+  assert.ok(shPrompt.includes('HAIRSTYLE (Source: Image 1):'));
+  assert.ok(
+    shPrompt.includes(
+      'without replacing Image 2’s facial identity, facial structure, or body proportions'
+    )
+  );
+}
+
+// 13. Saved Custom Recipes Reopen Cleanly & Guided Mode Never Mutates Advanced Recipes
+{
+  const memoryStore = new Map<string, string>();
+  const prevLocalStorage = (globalThis as any).localStorage;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => (memoryStore.has(k) ? memoryStore.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      memoryStore.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      memoryStore.delete(k);
+    },
+    clear: () => {
+      memoryStore.clear();
+    },
+  };
+
+  try {
+    const custom = duplicateSwapRecipe(LOCKED_SWAP_PRESETS[1], 'My Saved Studio Custom');
+    const savedSnapshotBefore = memoryStore.get(SWAP_STORAGE_KEYS.USER_RECIPES);
+
+    // Run Guided selections & compilation across multiple fields
+    let guided = createDefaultGuidedSelections();
+    guided = setGuidedSelection(guided, 'outfit', 'image1');
+    guided = setGuidedSelection(guided, 'background', 'image1_layout_image2_style');
+    guided = setGuidedSelection(guided, 'lighting', 'image1');
+    assembleGuidedSwapPrompt(guided);
+
+    // Verify saved custom recipe is untouched and reopens cleanly
+    assert.equal(
+      memoryStore.get(SWAP_STORAGE_KEYS.USER_RECIPES),
+      savedSnapshotBefore,
+      'Guided selections must never mutate saved custom recipes'
+    );
+    const reopened = getSwapRecipeById(custom.id);
+    assert.equal(reopened.id, custom.id);
+    assert.equal(reopened.name, 'My Saved Studio Custom');
+    assert.deepEqual(reopened.switches, LOCKED_SWAP_PRESETS[1].switches);
+    assert.ok(getAllSwapRecipes().some((r) => r.id === custom.id));
+  } finally {
+    if (prevLocalStorage === undefined) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = prevLocalStorage;
+    }
+  }
 }
 
 console.log('All Swap Studio unit tests passed!');
